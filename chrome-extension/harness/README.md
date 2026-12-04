@@ -65,3 +65,16 @@ and ChatGPT's `#prompt-textarea` was gone; only the prefill on Claude worked.
 - chatgpt.com: the handoff filled the composer and the send button was enabled.
 - Not walked yet: the API path (reading `/backend-api/conversation/<id>` and
   `/api/organizations/<org>/chat_conversations/<id>` with the session), which is what the extension uses first.
+
+**2026-12-04, full round trip, both read paths (1.0 → 1.1):** ChatGPT → Claude → ChatGPT → Claude on fresh
+two-exchange chats, each click done once with `allowApi` off and once on; both paths gave the same handoff
+every time, and both composers filled and sent. Found and fixed in 1.1:
+- ChatGPT squeezed the button to 32px (`.turn-action-controls button:not([data-turn-action-width="content"])`),
+  so its outline cut through the label. The button now carries that attribute and `width: auto`.
+- Retrying a chat that began with a handoff nested a second `<conversation>` inside the first; the wrapper on
+  the first message is now unwrapped into one flat transcript ("a conversation I had with ChatGPT and Claude").
+- ChatGPT keeps the previous chat's turns hidden in the DOM after moving between chats, so the page fallback
+  read the other chat's prompts too; it now reads only the clicked reply's `<main>`. It also dropped the "…"
+  ChatGPT adds to a clamped long prompt.
+- On Claude the button sat after the hover-only timestamp (a gap under the reply); it now follows Claude's
+  own buttons.

@@ -10,7 +10,8 @@
 // Page structure this relies on (checked 2026-12-04, see harness/README.md):
 //   ChatGPT: one [data-turn-key=<user message id>] per exchange; the reply carries
 //            [data-chatgpt-selection-message-id=<assistant message id>]; its action bar is the
-//            .turn-action-controls holding button[aria-label="Copy"].
+//            .turn-action-controls holding button[aria-label="Copy"]. After moving between chats the
+//            previous chat's turns stay in the DOM, hidden, each chat in its own <main>.
 //   Claude:  article[data-perf-row="human"|"assistant"][data-of=<message uuid>]; the reply's action
 //            bar is [data-testid="message-actions"].
 
@@ -39,7 +40,8 @@
     const CSS = `
         .retry-in-another-ai {
             display: inline-flex; align-items: center; gap: 5px;
-            height: 28px; margin-left: 4px; padding: 0 8px;
+            width: auto !important; min-width: max-content; flex: none; box-sizing: border-box;
+            height: 28px; margin-left: 4px; padding: 0 8px !important;
             background: transparent; color: inherit; opacity: 0.75;
             border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px;
             font: inherit; font-size: 12.5px; font-weight: 500; line-height: 1;
@@ -164,6 +166,8 @@
         if (!el) return '';
         const copy = el.cloneNode(true);
         copy.querySelectorAll('.sr-only, [data-conversation-role], .retry-in-another-ai, button').forEach((n) => n.remove());
+        // ChatGPT clamps a long user message and adds a decorative "…" (the full text is still there).
+        copy.querySelectorAll('[aria-hidden="true"]').forEach((n) => { if (n.textContent.trim() === '…') n.remove(); });
         document.body.appendChild(copy); // innerText needs layout to keep line breaks
         copy.style.cssText = 'position:fixed;left:-99999px;top:0;width:800px;';
         const text = copy.innerText;
@@ -173,7 +177,10 @@
 
     function chatgptFromPage(replyEl) {
         const messages = [];
-        for (const turn of document.querySelectorAll('[data-turn-key]')) {
+        // After moving between chats ChatGPT keeps the previous chat's turns in the DOM, hidden, each
+        // chat in its own <main>; read only the clicked reply's.
+        const thread = replyEl.closest('main') || document;
+        for (const turn of thread.querySelectorAll('[data-turn-key]')) {
             if (turn.querySelector('[data-conversation-role="user"]')) {
                 // A message sent with only a file has no bubble.
                 const user = visibleText(turn.querySelector('[data-user-message-bubble]'));
@@ -202,14 +209,29 @@
     // ---------------------------------------------------------------------------------------------
     // What lands in the other AI's composer
     // ---------------------------------------------------------------------------------------------
+    // A chat that began with a handoff starts with our own wrapper; retrying it again unwraps that
+    // first message so the transcript stays flat instead of nesting <conversation> blocks.
+    const HANDOFF_RE = /^I'm continuing a conversation I (?:started|had) with ([^\n]+?)\. Here it is so far:\s*<conversation>\s*([\s\S]*)<\/conversation>\s*Pick up from there and answer my latest message:\s*([\s\S]*)$/;
+
     function formatHandoff(messages, from) {
         const last = messages[messages.length - 1];
         const earlier = messages.slice(0, -1);
         if (!earlier.length) return last.text;
-        const transcript = earlier
-            .map((m) => `${m.role === 'user' ? 'Me' : NAMES[from]}: ${m.text}`)
-            .join('\n\n');
-        return `I'm continuing a conversation I started with ${NAMES[from]}. Here it is so far:\n\n` +
+        const names = [];
+        const lines = [];
+        earlier.forEach((m, i) => {
+            const wrapped = i === 0 && m.role === 'user' && m.text.match(HANDOFF_RE);
+            if (wrapped) {
+                names.push(...wrapped[1].split(' and '));
+                lines.push(wrapped[2].trim(), `Me: ${wrapped[3]}`);
+            } else {
+                lines.push(`${m.role === 'user' ? 'Me' : NAMES[from]}: ${m.text}`);
+            }
+        });
+        if (!names.includes(NAMES[from])) names.push(NAMES[from]);
+        const transcript = lines.join('\n\n');
+        const opening = names.length > 1 ? `had with ${names.join(' and ')}` : `started with ${names[0]}`;
+        return `I'm continuing a conversation I ${opening}. Here it is so far:\n\n` +
             `<conversation>\n${transcript}\n</conversation>\n\n` +
             `Pick up from there and answer my latest message:\n\n${last.text}`;
     }
@@ -244,6 +266,8 @@
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'retry-in-another-ai';
+        // ChatGPT squeezes action-bar buttons to icon width (32px) unless they carry this.
+        button.setAttribute('data-turn-action-width', 'content');
         button.title = `Ask ${NAMES[OTHER]} the same thing, with this conversation as context`;
         button.innerHTML = `${LOGOS[OTHER]}<span>Retry in ${NAMES[OTHER]}</span>`;
         button.addEventListener('click', (event) => {
@@ -272,7 +296,11 @@
             if (article.getAttribute('data-perf-row-streaming') === 'true') continue;
             const bar = article.querySelector('[data-testid="message-actions"]');
             if (!bar || bar.querySelector('.retry-in-another-ai')) continue;
-            bar.appendChild(makeButton({ replyId: article.getAttribute('data-of'), replyEl: article }));
+            const button = makeButton({ replyId: article.getAttribute('data-of'), replyEl: article });
+            // Right after Claude's own buttons, before the hover-only timestamp at the end of the bar.
+            const lastOwn = [...bar.querySelectorAll(':scope > button')].pop();
+            if (lastOwn) lastOwn.after(button);
+            else bar.appendChild(button);
         }
     }
 
