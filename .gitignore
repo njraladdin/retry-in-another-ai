@@ -1,2 +1,16 @@
 *.zip
 *.rar
+
+# Secrets: every .env in the repo, and service account keys
+.env
+.env.*
+!.env.example
+secrets/
+
+# Local caches and research data
+__pycache__/
+research/sources/*/data/
+research/*/data/
+
+# Store packages
+chrome-extension/release-*.zip

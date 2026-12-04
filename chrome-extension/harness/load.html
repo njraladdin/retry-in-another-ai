@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pack the extension</title>
+<p id="status">Packing the content scripts…</p>
+<script type="module">
+  // Packs the content scripts the manifest lists, plus the stubbed `chrome` (stub.js) and the
+  // starter (boot.js), into window.name. Then go to chatgpt.com or claude.ai *in the same tab, from
+  // the address bar* (or the browser pane's navigate): window.name survives that, but Chrome clears
+  // it when a page redirects itself across sites, so this page doesn't redirect.
+  // On the site, one command starts the scripts:  new Function(window.name)()
+  // Both sites' CSPs refuse scripts and fetches from localhost, so the code has to arrive this way.
+  const status = document.getElementById('status');
+  const text = async (url) => {
+    const response = await fetch(url, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`${url}: ${response.status}`);
+    return response.text();
+  };
+  try {
+    const manifest = JSON.parse(await text('/manifest.json'));
+    const names = [...new Set(manifest.content_scripts.flatMap((entry) => entry.js || []))];
+    const cssNames = [...new Set(manifest.content_scripts.flatMap((entry) => entry.css || []))];
+    const files = await Promise.all(names.map(async (name) => ({ name, src: await text(`/${name}`) })));
+    const css = (await Promise.all(cssNames.map((name) => text(`/${name}`)))).join('\n');
+    const [stub, boot] = await Promise.all([text('./stub.js'), text('./boot.js')]);
+    const P = { files, css, stub, version: manifest.version, builtAt: new Date().toISOString() };
+    window.name = `const P = ${JSON.stringify(P)};\n${boot}`;
+    status.textContent = `Ready: ${files.length} script(s) packed (extension ${manifest.version}). Now open https://chatgpt.com/ or https://claude.ai/new in this tab and run: new Function(window.name)()`;
+    document.title = 'Packed';
+  } catch (error) {
+    status.textContent = `Failed: ${error.message}`;
+    document.title = 'Failed';
+  }
+</script>

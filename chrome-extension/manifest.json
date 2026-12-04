@@ -3,14 +3,22 @@
   "name": "Retry in Another AI - Transfer conversations between ChatGPT and Claude",
   "version": "1.0",
   "description": "Retry conversations between ChatGPT and Claude with a single click - continue your chat in another AI",
-  "permissions": ["storage"],
+  "permissions": [
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
   "content_scripts": [
     {
       "matches": [
         "https://chatgpt.com/*",
         "https://claude.ai/*"
       ],
-      "js": ["content.js"]
+      "js": [
+        "content.js"
+      ]
     }
   ],
   "host_permissions": [
@@ -22,4 +30,4 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   }
-} 
+}

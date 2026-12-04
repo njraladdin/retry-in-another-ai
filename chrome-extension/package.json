@@ -1,0 +1,12 @@
+{
+  "name": "retry-in-another-ai-extension",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "harness": "node harness/serve.js",
+    "release:status": "node scripts/release.js status",
+    "release:package": "node scripts/release.js package",
+    "release": "node scripts/release.js upload",
+    "release:publish": "node scripts/release.js publish"
+  }
+}
