@@ -236,3 +236,16 @@ Row for `research/watching.md` when it ships:
 Written from the desire-paths list and the agreed chunk. I checked the repo state: 1.1.1 is committed as
 `8f77c2b`. I didn't walk the harness for this ticket. These are left to the builder: the ▾ fitting ChatGPT's bar,
 the menu surviving Claude's hover bar, and handoffs surviving the login redirect.
+
+## Build log (2026-12-05)
+- **Re-check:** the reasons hold. `window.open` in 1.1.1 runs after the API reads; `receiveHandoff` reads storage
+  once; ChatGPT's bar still squeezes buttons without `data-turn-action-width="content"`; Claude's bar is still
+  hover-only. The privacy policy's X-only contact was already committed (`14a7953`), not uncommitted as written
+  above. Firestore answers the REST API with this project's web key (a read came back `PERMISSION_DENIED` from the
+  rules, not a key error), and a write from an extension page gets through CORS with no host permission.
+- **Chunk 1** (`b0623ad`): pill + menu, instant open with a pending marker, toasts a–d, copy, other-AI votes, popup,
+  feedback page, `firestore.rules`. Checked on a mock page in Chromium with the harness, and with the unpacked
+  extension (popup, feedback page, real `chrome.storage` across tabs).
+- **Chunk 2:** walked on the real sites (harness README, *Walks*, 2026-12-05 1.2.0); toast copy button made
+  secondary next to "Open X"; privacy policy and listing draft; package.
+- Report: `2026-12-05-wide-release-1.report.md`.

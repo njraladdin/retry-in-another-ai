@@ -48,7 +48,7 @@
     <p>This Privacy Policy describes what the "Retry in Another AI" Chrome extension ("we", "our", or "the extension") collects, why, and what we do with it.</p>
 
     <h2>What the extension does with your conversations</h2>
-    <p>When you click "Retry in Claude" or "Retry in ChatGPT", the extension reads that conversation from the site you are on (using your existing session on that site), keeps it for a moment in your browser's local storage, and fills the other site's message box with it. It does not send the message for you. The full conversation is never sent to us.</p>
+    <p>When you click "Continue in Claude" or "Continue in ChatGPT", the extension reads that conversation from the site you are on (using your existing session on that site), keeps it for a moment in your browser's local storage, and fills the other site's message box with it. It does not send the message for you. When you choose "Copy conversation", it puts the same text on your clipboard instead, on your device only. The full conversation is never sent to us.</p>
 
     <h2>Usage data we collect</h2>
     <p>To understand whether the extension works and how it is used, the extension sends usage events to our analytics provider, <a href="https://mixpanel.com/legal/privacy-policy/">Mixpanel</a>. These events contain:</p>
@@ -56,21 +56,25 @@
         <li><strong>A random device identifier</strong> created by the extension. It is not linked to your name, email, or your ChatGPT or Claude account.</li>
         <li><strong>Browser and operating system</strong> (for example "Chrome 131, Windows") and the extension version.</li>
         <li><strong>Approximate location (country, region, city)</strong>, which Mixpanel derives from your IP address. The IP address itself is not stored.</li>
-        <li><strong>Which sites you use the extension on</strong> (ChatGPT or Claude), at most once a day per site, whether you are signed in there, and whether the Retry buttons appeared.</li>
-        <li><strong>What happens when you click Retry</strong>: which direction, whether the new tab opened, whether the message box was filled, whether you then sent it and whether you edited it first, and any error the extension or the site showed.</li>
+        <li><strong>Which sites you use the extension on</strong> (ChatGPT or Claude), at most once a day per site, whether you are signed in there, and whether the Continue buttons appeared.</li>
+        <li><strong>What happens when you click Continue or Copy</strong>: which direction, whether the new tab opened, whether the message box was filled, whether you then sent it and whether you edited it first, and any error the extension or the site showed.</li>
         <li><strong>The size of the conversation</strong>: its length in characters, the number of messages, and the number of attached files and images (never the file names or contents).</li>
+        <li><strong>How you use the extension's menu and toolbar popup</strong>: for example that you opened them, which "coming soon" AI you clicked, and which error message was shown to you.</li>
         <li><strong>A short excerpt (at most 200 characters) of the message you are retrying.</strong> Before it leaves your browser, the extension removes email addresses, phone numbers, card numbers, and API keys or tokens from it. It may still contain other things you wrote, so please keep this in mind.</li>
     </ul>
     <p>We do not collect your full conversations, the AI's replies, your passwords, or your browsing outside chatgpt.com and claude.ai.</p>
 
+    <h2>Feedback you send</h2>
+    <p>If you use the extension's "Something wrong?" form, what you write (and your email address, if you choose to leave one so we can reply) is stored in Google Firebase to answer you and improve the extension. It is sent together with the extension version, the site you came from, the random device identifier and the identifier of your last transfer, so we can match your report to what went wrong. It never includes your conversation.</p>
+
     <h2>Why we collect it</h2>
-    <p>Only to keep the extension working and to improve it: to notice when a site change breaks the Retry button, to see where a retry fails, and to learn what kind of questions people retry so the extension handles them well.</p>
+    <p>Only to keep the extension working and to improve it: to notice when a site change breaks the Continue button, to see where a retry fails, and to learn what kind of questions people retry so the extension handles them well.</p>
 
     <h2>What we never do</h2>
     <ul>
         <li>We never sell your data or transfer it to data brokers.</li>
         <li>We never use it for advertising, or to determine creditworthiness or for lending.</li>
-        <li>We never share it with anyone except Mixpanel, which processes it on our behalf.</li>
+        <li>We never share it with anyone except Mixpanel and Google Firebase, which process it on our behalf.</li>
     </ul>
     <p>The use of information received from the extension will adhere to the <a href="https://developer.chrome.com/docs/webstore/program-policies/user-data-faq">Chrome Web Store User Data Policy</a>, including the Limited Use requirements.</p>
 
@@ -82,7 +86,7 @@
 
     <h2>Permissions</h2>
     <ul>
-        <li><strong>Access to chatgpt.com and claude.ai</strong>: to add the Retry buttons, read the conversation you choose to retry, and fill the message box.</li>
+        <li><strong>Access to chatgpt.com and claude.ai</strong>: to add the Continue buttons, read the conversation you choose to retry, and fill the message box.</li>
         <li><strong>Storage</strong>: for the local data described above.</li>
     </ul>
 
@@ -90,7 +94,7 @@
     <p>Usage events are kept in Mixpanel for as long as they help us improve the extension. To have the data from your device deleted, send us a message on X (<a href="https://x.com/njraladdin">@njraladdin</a>) with your device identifier and we will delete it. You can find the identifier by opening <code>chrome://extensions</code>, turning on Developer mode, clicking "service worker" under Retry in Another AI, and running <code>chrome.storage.local.get('retry_device_id').then(console.log)</code> in the console that opens. If that is too fiddly, write to us anyway and we will help.</p>
 
     <h2>Third-party services</h2>
-    <p>The extension works on ChatGPT (chatgpt.com) and Claude (claude.ai), and sends usage events to Mixpanel. Each has its own privacy policy and terms.</p>
+    <p>The extension works on ChatGPT (chatgpt.com) and Claude (claude.ai), sends usage events to Mixpanel, and stores feedback you send in Google Firebase. Each has its own privacy policy and terms.</p>
 
     <h2>Children's Privacy</h2>
     <p>The extension is not intended for children under 13. We do not knowingly collect personal information from children under 13.</p>

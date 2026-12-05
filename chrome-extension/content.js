@@ -523,7 +523,6 @@
         try { await navigator.clipboard.writeText(text); return true; } catch { /* fall through */ }
         return copyWithTextarea(text);
     }
-    const copyNow = (text) => copyLater(Promise.resolve(text));
 
     // ---------------------------------------------------------------------------------------------
     // Menu and toasts: our own small UI, on <body>, following the site's light or dark theme.
@@ -606,10 +605,10 @@
         currentToast = null;
     }
     // A copy action for a toast: copies, then says so on the button itself.
-    function copyAction(label, getText, { kind }) {
+    function copyAction(label, getText, { kind, primary = true }) {
         return {
             label,
-            primary: true,
+            primary,
             onClick: async (button) => {
                 const ok = await copyLater(Promise.resolve().then(getText));
                 button.textContent = ok ? 'Copied. Paste it into any AI.' : 'Copy failed';
@@ -694,7 +693,7 @@
                 text: `Your browser blocked the new tab. Open ${NAMES[OTHER]} and the conversation will be filled in.`,
                 actions: [
                     { label: `Open ${NAMES[OTHER]}`, primary: true, onClick: () => { window.open(OPEN_URL[OTHER], '_blank'); closeToast(); } },
-                    copyAction('Copy conversation', () => text, { kind: 'blocked' })
+                    copyAction('Copy conversation', () => text, { kind: 'blocked', primary: false })
                 ]
             });
         }
