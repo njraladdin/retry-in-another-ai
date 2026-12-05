@@ -29,8 +29,8 @@ message; `edited` compares against what the composer held right after the prefil
 the research thread asked for (`user_chars`, `assistant_chars`, `empty_turns`, `skipped_nodes`).
 
 **Needs you before publishing:**
-1. Read the new privacy policy (`landing-page/public/privacy-policy.html`). The contact email in it is the one
-   the old policy had, `aaldynjr@gmail.com`. If that's a typo, fix it there, since deletion requests go to it.
+1. Read the new privacy policy (`landing-page/public/privacy-policy.html`). Its only contact is X, @njraladdin
+   (no email on the page, as you asked on 2026-12-05); deletion requests go there too.
 2. Deploy the landing page (privacy policy + `uninstalled.html`) **before** publishing 1.1.1.
 3. In the store dashboard, update the Privacy practices tab and the listing description (wording below).
 4. Then: commit, `node scripts/release.js upload`, `publish --confirm`.
