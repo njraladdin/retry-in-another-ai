@@ -1,0 +1,19 @@
+rules_version = '2';
+// Feedback from the extension's feedback page (chrome-extension/feedback.js). Anyone can create a
+// well-formed feedback doc; nobody can read, change or delete through the API (read it in the console).
+service cloud.firestore {
+  match /databases/{db}/documents {
+    match /feedback/{id} {
+      allow create: if request.resource.data.keys().hasOnly(
+                         ['message','email','version','site','surface','kind','device_id','handoff_id','created_at'])
+                    && request.resource.data.message is string
+                    && request.resource.data.message.size() > 0
+                    && request.resource.data.message.size() <= 5000
+                    && (!('email' in request.resource.data) || (request.resource.data.email is string
+                        && request.resource.data.email.size() <= 200))
+                    && request.resource.data.created_at == request.time;
+      allow read, update, delete: if false;
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

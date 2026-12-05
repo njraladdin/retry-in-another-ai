@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Retry in Another AI</title>
+  <link rel="stylesheet" href="pages.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main>
+    <header class="brand">
+      <img src="icons/icon48.png" alt="">
+      <div>
+        <h1>Retry in Another AI</h1>
+        <p class="muted">Continue a ChatGPT conversation in Claude, or a Claude one in ChatGPT.</p>
+      </div>
+    </header>
+
+    <!-- Sections are separate blocks so later releases can add their own (saved chats, account). -->
+    <section id="how">
+      <h2>How to use</h2>
+      <ol>
+        <li>Under any reply on <b>ChatGPT</b> or <b>Claude</b>, click <b>Continue in Claude</b> (or <b>Continue in ChatGPT</b>).</li>
+        <li>The other AI opens with the conversation so far in its message box, ready to send.</li>
+        <li>The <b>▾</b> next to the button can <b>copy the conversation</b> to paste into any AI.</li>
+      </ol>
+    </section>
+
+    <section id="saved">
+      <h2>Saved conversations</h2>
+      <div class="card">
+        <p>Coming soon: save conversations and reuse them anywhere.</p>
+        <p class="vote"><button type="button" class="linkish" id="saved-more">Tell me more</button><span id="saved-thanks" hidden>Thanks, noted</span></p>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <button type="button" class="linkish" id="feedback">Something wrong?</button>
+    <span class="muted">·</span>
+    <span class="muted" id="version"></span>
+  </footer>
+  <script src="popup.js"></script>
+</body>
+</html>

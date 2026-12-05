@@ -1,11 +1,13 @@
 // Retry in Another AI: content script for chatgpt.com and claude.ai.
 //
-// 1. Puts a "Retry in Claude" / "Retry in ChatGPT" button in the action bar under each assistant reply.
-// 2. On click, reads the conversation up to the prompt that produced that reply. It asks the site's own
-//    API first (the same requests the site makes, with the user's session), so it gets the real
-//    messages, not what happens to be rendered; if that fails it falls back to the page's text.
-// 3. Hands the result to the other site through chrome.storage and opens it; there the composer is
-//    filled (not sent).
+// 1. Puts a "Continue in Claude" / "Continue in ChatGPT" button, with a ▾ menu (Copy conversation, other
+//    AIs coming soon, Something wrong?), in the action bar under each assistant reply.
+// 2. On click, opens the other site's tab at once (inside the click, so popup blockers allow it) with a
+//    pending handoff, then reads the conversation up to the prompt that produced that reply. It asks
+//    the site's own API first (the same requests the site makes, with the user's session), so it gets
+//    the real messages, not what happens to be rendered; if that fails it falls back to the page's text.
+// 3. Completes the handoff in chrome.storage; the new tab, waiting for it, fills the composer (not
+//    sent). Every failure on either side shows a toast that says why and offers the text to copy.
 //
 // Page structure this relies on (checked 2026-12-04, see harness/README.md):
 //   ChatGPT: one [data-turn-key=<user message id>] per exchange; the reply carries
@@ -145,19 +147,71 @@
     // Styles
     // ---------------------------------------------------------------------------------------------
     const CSS = `
+        /* The pill: [logo Continue in X | ▾]. The group carries the border; both halves are buttons. */
         .retry-in-another-ai {
-            display: inline-flex; align-items: center; gap: 5px;
-            width: auto !important; min-width: max-content; flex: none; box-sizing: border-box;
-            height: 28px; margin-left: 4px; padding: 0 8px !important;
-            background: transparent; color: inherit; opacity: 0.75;
-            border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px;
-            font: inherit; font-size: 12.5px; font-weight: 500; line-height: 1;
-            cursor: pointer; white-space: nowrap;
-            transition: opacity 0.15s ease, background-color 0.15s ease;
+            display: inline-flex; align-items: stretch; flex: none; box-sizing: border-box;
+            height: 28px; margin-left: 4px; padding: 0;
+            color: inherit; opacity: 0.75;
+            border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px; overflow: hidden;
+            font: inherit; font-size: 12.5px; font-weight: 500; line-height: 1; white-space: nowrap;
+            transition: opacity 0.15s ease;
         }
-        .retry-in-another-ai:hover { opacity: 1; background: rgba(127, 127, 127, 0.12); }
-        .retry-in-another-ai[disabled] { opacity: 0.5; cursor: progress; }
+        .retry-in-another-ai:hover, .retry-in-another-ai.retry-open, .retry-in-another-ai:focus-within { opacity: 1; }
+        .retry-in-another-ai > button {
+            display: inline-flex; align-items: center; gap: 5px;
+            width: auto !important; min-width: 0; height: auto !important; margin: 0; box-sizing: border-box;
+            background: transparent; color: inherit; border: 0; border-radius: 0;
+            font: inherit; cursor: pointer; white-space: nowrap;
+            transition: background-color 0.15s ease;
+        }
+        .retry-in-another-ai > .retry-main { padding: 0 8px !important; min-width: max-content; }
+        .retry-in-another-ai > .retry-caret {
+            padding: 0 5px !important; border-left: 1px solid rgba(127, 127, 127, 0.35);
+            font-size: 10px; justify-content: center;
+        }
+        .retry-in-another-ai > button:hover, .retry-in-another-ai.retry-open > .retry-caret { background: rgba(127, 127, 127, 0.12); }
+        .retry-in-another-ai > button:focus-visible { outline: 2px solid rgba(127, 127, 127, 0.6); outline-offset: -2px; }
+        .retry-in-another-ai > button[disabled] { opacity: 0.5; cursor: progress; }
         .retry-in-another-ai svg.retry-logo { width: 14px; height: 14px; border-radius: 3px; flex: none; }
+
+        /* Menu and toasts live on <body> (fixed), so Claude's hover-only bar can't hide them. */
+        .retry-ui {
+            --retry-bg: #ffffff; --retry-fg: #1f1f1f; --retry-muted: rgba(31, 31, 31, 0.55);
+            --retry-line: rgba(0, 0, 0, 0.1); --retry-hover: rgba(0, 0, 0, 0.06);
+            position: fixed; z-index: 2147483000; box-sizing: border-box;
+            background: var(--retry-bg); color: var(--retry-fg);
+            border: 1px solid var(--retry-line); border-radius: 12px;
+            box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+            font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            font-size: 13px; line-height: 1.35; text-align: left;
+        }
+        .retry-ui.retry-dark {
+            --retry-bg: #2b2b2b; --retry-fg: #ececec; --retry-muted: rgba(236, 236, 236, 0.55);
+            --retry-line: rgba(255, 255, 255, 0.12); --retry-hover: rgba(255, 255, 255, 0.08);
+        }
+        .retry-ui * { box-sizing: border-box; }
+        .retry-menu { min-width: 230px; padding: 5px; }
+        .retry-menu [role="menuitem"] {
+            display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px;
+            background: transparent; color: inherit; border: 0; border-radius: 8px;
+            font: inherit; text-align: left; cursor: pointer;
+        }
+        .retry-menu [role="menuitem"]:hover, .retry-menu [role="menuitem"]:focus { background: var(--retry-hover); outline: none; }
+        .retry-menu .retry-hint, .retry-menu .retry-soon { margin-left: auto; padding-left: 12px; color: var(--retry-muted); font-size: 11.5px; }
+        .retry-menu .retry-soon { text-transform: lowercase; }
+        .retry-menu hr { margin: 5px 4px; border: 0; border-top: 1px solid var(--retry-line); }
+        .retry-menu .retry-dot { width: 14px; height: 14px; border-radius: 4px; flex: none; display: inline-block; }
+        .retry-toast { width: max-content; max-width: min(380px, calc(100vw - 24px)); padding: 11px 12px 11px 14px; display: flex; gap: 10px; align-items: flex-start; }
+        .retry-toast .retry-toast-body { flex: 1; }
+        .retry-toast .retry-toast-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+        .retry-toast .retry-toast-actions:empty { display: none; }
+        .retry-toast button {
+            padding: 5px 10px; border-radius: 8px; border: 1px solid var(--retry-line);
+            background: transparent; color: inherit; font: inherit; font-size: 12.5px; cursor: pointer;
+        }
+        .retry-toast button:hover { background: var(--retry-hover); }
+        .retry-toast button.retry-primary { background: var(--retry-fg); color: var(--retry-bg); border-color: transparent; }
+        .retry-toast .retry-close { border: 0; padding: 0 2px; font-size: 16px; line-height: 1; color: var(--retry-muted); }
     `;
     const style = document.createElement('style');
     style.textContent = CSS;
@@ -354,6 +408,17 @@
     }
 
     const LAST_CLICK_KEY = 'retryLastClickAt';
+    // The newest handoff this device made or received, so a feedback report can be matched to its
+    // Mixpanel timeline.
+    const LAST_HANDOFF_KEY = 'retryLastHandoffId';
+    // How long a freshly loaded tab looks for a handoff written just after it loaded (the click
+    // opens the tab first and writes the pending marker in the same moment), and how long it waits
+    // for a pending handoff to be completed by the source tab (a 128k-character chat can take a few
+    // seconds to read).
+    const LATE_HANDOFF_WINDOW_MS = 4000;
+    const PENDING_WAIT_MS = 60000;
+    const OTHER_AIS = ['Gemini', 'Grok', 'Perplexity', 'DeepSeek'];
+    const VERSION = (() => { try { return chrome.runtime.getManifest()?.version || ''; } catch { return ''; } })();
 
     // 0 = the latest reply on the page, 1 = the one before it, ...
     function replyIndexFromEnd(replyEl) {
@@ -364,78 +429,459 @@
         return i < 0 ? null : replies.length - 1 - i;
     }
 
-    async function onRetryClick(button, { replyId, replyEl }) {
+    // Reads the conversation up to the clicked reply: the site's API first, the page's text if that
+    // fails. Never throws; messages is [] when both come back empty.
+    async function readConversation({ replyId, replyEl }, handoffId) {
+        const startedAt = Date.now();
+        let messages = [];
+        let source = 'api';
+        try {
+            messages = SITE === 'chatgpt' ? await chatgptFromApi(replyId) : await claudeFromApi(replyId);
+            if (!messages.length) throw new Error('empty');
+        } catch (error) {
+            source = 'page';
+            track('Retry API Failed', { site: SITE, handoff_id: handoffId, reason: String(error?.message || error).slice(0, 120) });
+            try {
+                messages = SITE === 'chatgpt' ? chatgptFromPage(replyEl) : claudeFromPage(replyEl);
+            } catch (pageError) {
+                reportError('readFromPage', pageError);
+                messages = [];
+            }
+        }
+        return { messages, source, apiMs: Date.now() - startedAt };
+    }
+
+    // The properties Retry Clicked and Conversation Copied share, so copies read like continues.
+    function readProperties(read, target, handoffId, text) {
+        const { messages } = read;
+        const all = messages.map((m) => m.text).join('\n');
+        return {
+            from: SITE,
+            handoff_id: handoffId,
+            messages: messages.length,
+            chars: text.length,
+            user_chars: messages.filter((m) => m.role === 'user').reduce((n, m) => n + m.text.length, 0),
+            assistant_chars: messages.filter((m) => m.role === 'assistant').reduce((n, m) => n + m.text.length, 0),
+            empty_turns: readStats.empty_turns,
+            skipped_nodes: readStats.skipped_nodes,
+            source: read.source,
+            api_ms: read.apiMs,
+            reply_index_from_end: replyIndexFromEnd(target.replyEl),
+            attachments: (all.match(/\[attached file/g) || []).length,
+            images: (all.match(/\[image\]/g) || []).length,
+            is_round_trip: messages[0].role === 'user' && HANDOFF_RE.test(messages[0].text),
+            ...makeSnippet(messages)
+        };
+    }
+
+    // What's on screen of this chat, for "Copy what's visible" when neither reader got anything.
+    function visibleThreadText(replyEl) {
+        try {
+            const thread = SITE === 'chatgpt' ? replyEl.closest('main') : replyEl.closest('main') || replyEl.parentElement;
+            return visibleText(thread);
+        } catch {
+            return '';
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Clipboard. Needs the click's user activation, which can expire while the API read is awaited,
+    // so the write starts inside the click with a ClipboardItem whose text resolves later.
+    // ---------------------------------------------------------------------------------------------
+    function copyWithTextarea(text) {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.cssText = 'position:fixed;left:-99999px;top:0;opacity:0;';
+        document.body.appendChild(area);
+        area.select();
+        let ok = false;
+        try { ok = document.execCommand('copy'); } catch { ok = false; }
+        area.remove();
+        return ok;
+    }
+
+    // textPromise resolves to the text (or null for nothing to copy). Resolves true when copied.
+    async function copyLater(textPromise) {
+        let started = null;
+        try {
+            if (typeof ClipboardItem === 'function' && navigator.clipboard?.write) {
+                const blob = textPromise.then((text) => {
+                    if (!text) throw new Error('nothing to copy');
+                    return new Blob([text], { type: 'text/plain' });
+                });
+                started = navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
+            }
+        } catch {
+            started = null;
+        }
+        if (started) {
+            try { await started; return true; } catch { /* fall through */ }
+        }
+        const text = await textPromise.catch(() => null);
+        if (!text) return false;
+        try { await navigator.clipboard.writeText(text); return true; } catch { /* fall through */ }
+        return copyWithTextarea(text);
+    }
+    const copyNow = (text) => copyLater(Promise.resolve(text));
+
+    // ---------------------------------------------------------------------------------------------
+    // Menu and toasts: our own small UI, on <body>, following the site's light or dark theme.
+    // ---------------------------------------------------------------------------------------------
+    function isDark(fromEl) {
+        try {
+            const root = document.documentElement;
+            if (root.classList.contains('dark') || root.dataset.theme === 'dark' || root.dataset.mode === 'dark') return true;
+            if (root.classList.contains('light') || root.dataset.theme === 'light' || root.dataset.mode === 'light') return false;
+            const color = getComputedStyle(fromEl || document.body).color.match(/\d+(\.\d+)?/g);
+            if (color) return (0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]) > 140;
+        } catch { /* ignore */ }
+        return matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+
+    function el(tag, props = {}, children = []) {
+        const node = document.createElement(tag);
+        for (const [key, value] of Object.entries(props)) {
+            if (key === 'class') node.className = value;
+            else if (key === 'text') node.textContent = value;
+            else if (key === 'html') node.innerHTML = value;
+            else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+            else node.setAttribute(key, value);
+        }
+        for (const child of [].concat(children)) if (child) node.append(child);
+        return node;
+    }
+
+    function place(box, anchor) {
+        const margin = 8;
+        const width = box.offsetWidth;
+        const height = box.offsetHeight;
+        if (!anchor) {
+            box.style.left = `${Math.max(margin, (innerWidth - width) / 2)}px`;
+            box.style.top = '16px';
+            return;
+        }
+        const r = anchor.getBoundingClientRect();
+        let left = Math.min(r.left, innerWidth - width - margin);
+        let top = r.bottom + 6;
+        if (top + height > innerHeight - margin) top = Math.max(margin, r.top - height - 6);
+        box.style.left = `${Math.max(margin, left)}px`;
+        box.style.top = `${top}px`;
+    }
+
+    let currentToast = null;
+    // { text, actions: [{ label, primary, onClick(button) }], anchor, kind } ; anchor null = top centre.
+    function showToast({ text, actions = [], anchor = null, ms = 15000 }) {
+        closeToast();
+        const body = el('div', { class: 'retry-toast-body' }, [el('div', { text })]);
+        const row = el('div', { class: 'retry-toast-actions' });
+        body.append(row);
+        const toast = el('div', { class: `retry-ui retry-toast${isDark(anchor) ? ' retry-dark' : ''}`, role: 'status', 'aria-live': 'polite' }, [
+            body,
+            el('button', { class: 'retry-close', 'aria-label': 'Close', text: '×', onclick: closeToast })
+        ]);
+        for (const action of actions) {
+            const button = el('button', { class: action.primary ? 'retry-primary' : '', text: action.label });
+            button.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                action.onClick(button);
+            });
+            row.append(button);
+        }
+        document.body.appendChild(toast);
+        place(toast, anchor && anchor.isConnected && anchor.getBoundingClientRect().width ? anchor : null);
+        let timer = null;
+        const arm = () => { clearTimeout(timer); if (ms) timer = setTimeout(closeToast, ms); };
+        toast.addEventListener('mouseenter', () => clearTimeout(timer));
+        toast.addEventListener('mouseleave', arm);
+        arm();
+        currentToast = { toast, stop: () => clearTimeout(timer) };
+        return toast;
+    }
+    function closeToast() {
+        if (!currentToast) return;
+        currentToast.stop();
+        currentToast.toast.remove();
+        currentToast = null;
+    }
+    // A copy action for a toast: copies, then says so on the button itself.
+    function copyAction(label, getText, { kind }) {
+        return {
+            label,
+            primary: true,
+            onClick: async (button) => {
+                const ok = await copyLater(Promise.resolve().then(getText));
+                button.textContent = ok ? 'Copied. Paste it into any AI.' : 'Copy failed';
+                if (ok) track('Fallback Copied', { site: SITE, kind });
+            }
+        };
+    }
+    const feedbackAction = (surface, extra) => ({ label: 'Something wrong?', onClick: () => openFeedback(surface, extra) });
+
+    // "Something wrong?" opens the extension's feedback page in a new tab (the background opens it:
+    // a page can't open chrome-extension:// URLs itself).
+    async function openFeedback(surface, extra = {}) {
+        const handoffId = extra.handoff_id || (await storageGet(LAST_HANDOFF_KEY)) || '';
+        const params = new URLSearchParams({ site: SITE, surface, v: VERSION });
+        if (extra.kind) params.set('kind', extra.kind);
+        if (handoffId) params.set('handoff_id', handoffId);
+        track('Feedback Opened', { surface, site: SITE, kind: extra.kind || null });
+        try {
+            chrome.runtime.sendMessage({ type: 'OPEN_FEEDBACK', query: params.toString() }, () => void chrome.runtime.lastError);
+        } catch (error) {
+            reportError('openFeedback', error);
+        }
+    }
+
+    function failureShown(kind) {
+        track('Failure Shown', { kind, site: SITE });
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Continue in X: open the tab first, inside the click (popup blockers allow it then), then read
+    // the conversation and complete the handoff the new tab is already waiting for.
+    // ---------------------------------------------------------------------------------------------
+    function onContinue(group, target, surface) {
         const handoffId = crypto.randomUUID();
         const clickedAt = Date.now();
-        button.disabled = true;
+        const anchor = group.querySelector('.retry-main') || group;
+        const handoffBase = { to: OTHER, from: SITE, id: handoffId };
         try {
-            let messages = [];
-            let source = 'api';
-            try {
-                messages = SITE === 'chatgpt' ? await chatgptFromApi(replyId) : await claudeFromApi(replyId);
-                if (!messages.length) throw new Error('empty');
-            } catch (error) {
-                source = 'page';
-                track('Retry API Failed', { site: SITE, handoff_id: handoffId, reason: String(error?.message || error).slice(0, 120) });
-                messages = SITE === 'chatgpt' ? chatgptFromPage(replyEl) : claudeFromPage(replyEl);
-            }
-            const apiMs = Date.now() - clickedAt;
-            button.disabled = false;
-            if (!messages.length) {
-                track('Retry Failed', { from: SITE, to: OTHER, handoff_id: handoffId, reason: 'no_messages' });
+            // Not awaited: the write is on its way before window.open returns, and the new tab only
+            // reads storage once its page has loaded.
+            chrome.storage.local.set({ [HANDOFF_KEY]: { ...handoffBase, at: clickedAt, pending: true } }).catch(() => {});
+            storageSet(LAST_HANDOFF_KEY, handoffId);
+        } catch { /* extension reloaded */ }
+        let tab = null;
+        try { tab = window.open(OPEN_URL[OTHER], '_blank'); } catch { tab = null; }
+        track('Retry Tab Opened', { from: SITE, to: OTHER, handoff_id: handoffId, ok: tab != null, ms_since_click: Date.now() - clickedAt, surface });
+        finishContinue(group, target, surface, { handoffId, clickedAt, anchor, handoffBase, tabOpened: tab != null })
+            .catch((error) => reportError('onContinue', error));
+    }
+
+    async function finishContinue(group, target, surface, { handoffId, clickedAt, anchor, handoffBase, tabOpened }) {
+        const main = group.querySelector('.retry-main');
+        if (main) main.disabled = true;
+        let read;
+        try {
+            read = await readConversation(target, handoffId);
+        } finally {
+            if (main) main.disabled = false;
+        }
+        if (!read.messages.length) {
+            track('Retry Failed', { from: SITE, to: OTHER, handoff_id: handoffId, reason: 'no_messages', surface });
+            // The new tab is open and waiting: tell it, so it explains instead of sitting empty.
+            await chrome.storage.local.set({ [HANDOFF_KEY]: { ...handoffBase, at: Date.now(), failed: true } }).catch(() => {});
+            showFailureA(target, anchor, handoffId);
+            return;
+        }
+        const text = formatHandoff(read.messages, SITE);
+        const lastClickAt = await storageGet(LAST_CLICK_KEY);
+        track('Retry Clicked', {
+            ...readProperties(read, target, handoffId, text),
+            to: OTHER,
+            surface,
+            ms_since_last_click: typeof lastClickAt === 'number' ? clickedAt - lastClickAt : null
+        });
+        storageSet(LAST_CLICK_KEY, clickedAt);
+        await chrome.storage.local.set({ [HANDOFF_KEY]: { ...handoffBase, text, at: Date.now() } });
+        if (!tabOpened) {
+            // The browser refused the new tab. The handoff waits 2 minutes for one opened by hand.
+            failureShown('blocked');
+            showToast({
+                anchor,
+                text: `Your browser blocked the new tab. Open ${NAMES[OTHER]} and the conversation will be filled in.`,
+                actions: [
+                    { label: `Open ${NAMES[OTHER]}`, primary: true, onClick: () => { window.open(OPEN_URL[OTHER], '_blank'); closeToast(); } },
+                    copyAction('Copy conversation', () => text, { kind: 'blocked' })
+                ]
+            });
+        }
+    }
+
+    // a. Neither the API nor the page gave us the conversation.
+    function showFailureA(target, anchor, handoffId) {
+        failureShown('a');
+        const visible = visibleThreadText(target.replyEl);
+        showToast({
+            anchor,
+            text: "Couldn't read this conversation.",
+            actions: [
+                visible ? copyAction("Copy what's visible", () => visible, { kind: 'a' }) : null,
+                feedbackAction('toast', { kind: 'a', handoff_id: handoffId })
+            ].filter(Boolean)
+        });
+    }
+
+    // Copy conversation (menu, or a toast's copy button that has to read first).
+    function onCopyConversation(group, target, surface, kind) {
+        const handoffId = crypto.randomUUID();
+        const anchor = group.querySelector('.retry-main') || group;
+        storageSet(LAST_HANDOFF_KEY, handoffId);
+        let read = null;
+        const textPromise = readConversation(target, handoffId).then((result) => {
+            read = result;
+            return result.messages.length ? formatHandoff(result.messages, SITE) : null;
+        });
+        copyLater(textPromise).then(async (ok) => {
+            const text = await textPromise.catch(() => null);
+            if (!text) {
+                track('Retry Failed', { from: SITE, to: 'clipboard', handoff_id: handoffId, reason: 'no_messages', surface });
+                showFailureA(target, anchor, handoffId);
                 return;
             }
-            const text = formatHandoff(messages, SITE);
-            const all = messages.map((m) => m.text).join('\n');
-            const lastClickAt = await storageGet(LAST_CLICK_KEY);
-            track('Retry Clicked', {
-                from: SITE,
-                to: OTHER,
-                handoff_id: handoffId,
-                messages: messages.length,
-                chars: text.length,
-                user_chars: messages.filter((m) => m.role === 'user').reduce((n, m) => n + m.text.length, 0),
-                assistant_chars: messages.filter((m) => m.role === 'assistant').reduce((n, m) => n + m.text.length, 0),
-                empty_turns: readStats.empty_turns,
-                skipped_nodes: readStats.skipped_nodes,
-                source,
-                api_ms: apiMs,
-                reply_index_from_end: replyIndexFromEnd(replyEl),
-                attachments: (all.match(/\[attached file/g) || []).length,
-                images: (all.match(/\[image\]/g) || []).length,
-                is_round_trip: messages[0].role === 'user' && HANDOFF_RE.test(messages[0].text),
-                ms_since_last_click: typeof lastClickAt === 'number' ? clickedAt - lastClickAt : null,
-                ...makeSnippet(messages)
-            });
-            storageSet(LAST_CLICK_KEY, clickedAt);
-            await chrome.storage.local.set({ [HANDOFF_KEY]: { to: OTHER, from: SITE, text, at: Date.now(), id: handoffId } });
-            // null when Chrome's popup blocker refused it (the click's user activation can expire
-            // while the API reads above are awaited).
-            const tab = window.open(OPEN_URL[OTHER], '_blank');
-            track('Retry Tab Opened', { from: SITE, to: OTHER, handoff_id: handoffId, ok: tab != null, ms_since_click: Date.now() - clickedAt });
-        } catch (error) {
-            button.disabled = false;
-            reportError('onRetryClick', error);
+            if (!ok) {
+                // No user activation left (a slow read): one more click copies it.
+                showToast({ anchor, text: 'Ready to copy.', actions: [copyAction('Copy conversation', () => text, { kind: kind || 'copy_retry' })] });
+                return;
+            }
+            track('Conversation Copied', { ...readProperties(read, target, handoffId, text), surface });
+            if (kind) track('Fallback Copied', { site: SITE, kind });
+            showToast({ anchor, text: 'Copied. Paste it into any AI.', ms: 4000 });
+        }).catch((error) => reportError('onCopyConversation', error));
+    }
+
+    function onOtherAi(group, target, ai) {
+        track('Other AI Clicked', { ai: ai.toLowerCase(), site: SITE });
+        showToast({
+            anchor: group.querySelector('.retry-main') || group,
+            text: `Continue in ${ai} is coming. Your click counts as a vote. For now:`,
+            actions: [{
+                label: 'Copy conversation',
+                primary: true,
+                onClick: () => { closeToast(); onCopyConversation(group, target, 'toast', 'other_ai'); }
+            }]
+        });
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The ▾ menu. Kept as a list of items so later chunks (saving conversations) can add to it.
+    // ---------------------------------------------------------------------------------------------
+    const COPY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+    const HELP_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>';
+    const DOT_ICON = '<span class="retry-dot" style="border:1.5px dashed currentColor;opacity:.45" aria-hidden="true"></span>';
+
+    function menuItems(group, target) {
+        return [
+            { html: `${LOGOS[OTHER]}<span>Continue in ${NAMES[OTHER]}</span>`, run: () => onContinue(group, target, 'menu') },
+            { html: `${COPY_ICON}<span>Copy conversation</span><span class="retry-hint">paste into any AI</span>`, run: () => onCopyConversation(group, target, 'menu') },
+            'divider',
+            ...OTHER_AIS.map((ai) => ({ html: `${DOT_ICON}<span>${ai}</span><span class="retry-soon">soon</span>`, run: () => onOtherAi(group, target, ai) })),
+            'divider',
+            { html: `${HELP_ICON}<span>Something wrong?</span>`, run: () => openFeedback('menu') }
+        ];
+    }
+
+    let openMenu = null;
+    function closeMenu({ focusCaret = false } = {}) {
+        if (!openMenu) return;
+        const { menu, group, cleanup } = openMenu;
+        openMenu = null;
+        cleanup();
+        menu.remove();
+        group.classList.remove('retry-open');
+        const caret = group.querySelector('.retry-caret');
+        caret?.setAttribute('aria-expanded', 'false');
+        if (focusCaret) caret?.focus();
+    }
+
+    function toggleMenu(group, target) {
+        if (openMenu && openMenu.group === group) { closeMenu(); return; }
+        closeMenu();
+        closeToast();
+        const menu = el('div', { class: `retry-ui retry-menu${isDark(group) ? ' retry-dark' : ''}`, role: 'menu', 'aria-label': 'Retry in Another AI' });
+        for (const item of menuItems(group, target)) {
+            if (item === 'divider') { menu.append(el('hr', { role: 'separator' })); continue; }
+            menu.append(el('button', {
+                type: 'button',
+                role: 'menuitem',
+                tabindex: '-1',
+                html: item.html,
+                onclick: (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    closeMenu();
+                    item.run();
+                }
+            }));
         }
+        document.body.appendChild(menu);
+        place(menu, group);
+        group.classList.add('retry-open');
+        group.querySelector('.retry-caret')?.setAttribute('aria-expanded', 'true');
+        const items = [...menu.querySelectorAll('[role="menuitem"]')];
+        items[0]?.focus({ preventScroll: true });
+
+        const onDown = (event) => {
+            if (!menu.contains(event.target) && !group.contains(event.target)) closeMenu();
+        };
+        const onKey = (event) => {
+            if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeMenu({ focusCaret: true }); return; }
+            if (!menu.contains(document.activeElement)) return;
+            const i = items.indexOf(document.activeElement);
+            const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+            if (move) { event.preventDefault(); items[(i + move + items.length) % items.length].focus(); }
+            if (event.key === 'Home') { event.preventDefault(); items[0].focus(); }
+            if (event.key === 'End') { event.preventDefault(); items[items.length - 1].focus(); }
+            if (event.key === 'Tab') closeMenu();
+        };
+        const onScroll = (event) => { if (!menu.contains(event.target)) closeMenu(); };
+        const onResize = () => closeMenu();
+        document.addEventListener('pointerdown', onDown, true);
+        document.addEventListener('keydown', onKey, true);
+        window.addEventListener('scroll', onScroll, true);
+        window.addEventListener('resize', onResize);
+        openMenu = {
+            menu,
+            group,
+            cleanup: () => {
+                document.removeEventListener('pointerdown', onDown, true);
+                document.removeEventListener('keydown', onKey, true);
+                window.removeEventListener('scroll', onScroll, true);
+                window.removeEventListener('resize', onResize);
+            }
+        };
+        track('Menu Opened', { site: SITE });
     }
 
     // ---------------------------------------------------------------------------------------------
     // Buttons
     // ---------------------------------------------------------------------------------------------
     function makeButton(target) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'retry-in-another-ai';
+        const group = document.createElement('span');
+        group.className = 'retry-in-another-ai';
+        const main = document.createElement('button');
+        main.type = 'button';
+        main.className = 'retry-main';
         // ChatGPT squeezes action-bar buttons to icon width (32px) unless they carry this.
-        button.setAttribute('data-turn-action-width', 'content');
-        button.title = `Ask ${NAMES[OTHER]} the same thing, with this conversation as context`;
-        button.innerHTML = `${LOGOS[OTHER]}<span>Retry in ${NAMES[OTHER]}</span>`;
-        button.addEventListener('click', (event) => {
+        main.setAttribute('data-turn-action-width', 'content');
+        main.title = `Open ${NAMES[OTHER]} with this conversation so far, ready to send`;
+        main.innerHTML = `${LOGOS[OTHER]}<span>Continue in ${NAMES[OTHER]}</span>`;
+        main.addEventListener('click', (event) => {
             event.preventDefault();
             event.stopPropagation();
-            onRetryClick(button, target);
+            onContinue(group, target, 'button');
         });
-        return button;
+        const caret = document.createElement('button');
+        caret.type = 'button';
+        caret.className = 'retry-caret';
+        caret.setAttribute('data-turn-action-width', 'content');
+        caret.setAttribute('aria-haspopup', 'menu');
+        caret.setAttribute('aria-expanded', 'false');
+        caret.setAttribute('aria-label', 'More: copy conversation, other AIs, feedback');
+        caret.title = 'More options';
+        caret.innerHTML = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+        caret.addEventListener('click', (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            toggleMenu(group, target);
+        });
+        caret.addEventListener('keydown', (event) => {
+            if (event.key === 'ArrowDown' && !openMenu) { event.preventDefault(); toggleMenu(group, target); }
+        });
+        group.append(main, caret);
+        return group;
     }
 
     function addChatgptButtons() {
@@ -651,20 +1097,89 @@
         window.addEventListener('pagehide', stop, { once: true });
     }
 
+    const readHandoff = async () => (await chrome.storage.local.get([HANDOFF_KEY]))[HANDOFF_KEY];
+
+    // Polls storage every 250 ms until accept(handoff) is true or ms pass; the handoff, or null.
+    async function waitForHandoff(accept, ms) {
+        const until = Date.now() + ms;
+        for (;;) {
+            const handoff = await readHandoff().catch(() => undefined);
+            if (handoff && accept(handoff)) return handoff;
+            if (Date.now() >= until) return null;
+            await tick(250);
+        }
+    }
+
+    // b. The source tab couldn't read the conversation (or never finished).
+    function showFailureB() {
+        failureShown('b');
+        showToast({
+            text: `Couldn't bring the conversation over from ${NAMES[OTHER]}.`,
+            actions: [feedbackAction('toast', { kind: 'b' })],
+            ms: 0
+        });
+    }
+
     async function receiveHandoff() {
-        const stored = await chrome.storage.local.get([HANDOFF_KEY]);
-        const handoff = stored[HANDOFF_KEY];
-        if (!handoff || handoff.to !== SITE) return;
-        const base = { site: SITE, from: handoff.from, handoff_id: handoff.id };
-        const ageMs = Date.now() - handoff.at;
-        // Not awaited before the prefill: Received goes out as soon as the check answers.
-        const signedIn = withTimeout(checkSignedIn(), 5000, null);
-        signedIn.then((value) => track('Retry Handoff Received', { ...base, age_ms: ageMs, signed_in: value, landing_path: location.pathname.split('/').slice(0, 2).join('/') }));
-        if (ageMs > HANDOFF_MAX_AGE_MS) {
+        const loadedAt = Date.now();
+        const forUs = (h) => Boolean(h && h.to === SITE);
+        let handoff = await readHandoff();
+        if (!forUs(handoff)) {
+            // The click that opened this tab writes its pending marker as the tab opens; it can land
+            // just after this page loaded. Only a marker that new counts, so tabs that were already
+            // open never pick up a handoff meant for a new one.
+            handoff = await waitForHandoff((h) => forUs(h) && h.at >= loadedAt - LATE_HANDOFF_WINDOW_MS, LATE_HANDOFF_WINDOW_MS);
+            if (!handoff) return;
+        }
+        if (Date.now() - handoff.at > HANDOFF_MAX_AGE_MS) {
+            const ageMs = Date.now() - handoff.at;
+            const base = { site: SITE, from: handoff.from, handoff_id: handoff.id };
             await chrome.storage.local.remove(HANDOFF_KEY);
-            track('Retry Prefill Failed', { ...base, reason: 'expired', age_ms: ageMs, signed_in: await signedIn });
+            const signedIn = await withTimeout(checkSignedIn(), 5000, null);
+            track('Retry Handoff Received', { ...base, age_ms: ageMs, signed_in: signedIn, landing_path: location.pathname.split('/').slice(0, 2).join('/') });
+            track('Retry Prefill Failed', { ...base, reason: 'expired', age_ms: ageMs, signed_in: signedIn });
             return;
         }
+        const signedIn = withTimeout(checkSignedIn(), 5000, null);
+        // The source tab is still reading: wait for it to complete (or replace) the handoff.
+        const waitStarted = Date.now();
+        while (handoff.pending) {
+            const id = handoff.id;
+            const next = await waitForHandoff((h) => !forUs(h) || h.id !== id || !h.pending, Math.max(0, waitStarted + PENDING_WAIT_MS - Date.now()));
+            if (!next) {
+                await chrome.storage.local.remove(HANDOFF_KEY);
+                track('Retry Prefill Failed', { site: SITE, from: handoff.from, handoff_id: id, reason: 'source_timeout', waited_ms: Date.now() - waitStarted, signed_in: await signedIn });
+                showFailureB();
+                return;
+            }
+            if (!forUs(next)) return;
+            handoff = next;
+        }
+        const waitedMs = Date.now() - waitStarted;
+        const base = { site: SITE, from: handoff.from, handoff_id: handoff.id };
+        storageSet(LAST_HANDOFF_KEY, handoff.id);
+        // Not awaited before the prefill: Received goes out as soon as the check answers.
+        signedIn.then((value) => track('Retry Handoff Received', { ...base, age_ms: Date.now() - handoff.at, waited_ms: waitedMs, signed_in: value, landing_path: location.pathname.split('/').slice(0, 2).join('/') }));
+        if (handoff.failed) {
+            await chrome.storage.local.remove(HANDOFF_KEY);
+            track('Retry Prefill Failed', { ...base, reason: 'source_failed', signed_in: await signedIn });
+            showFailureB();
+            return;
+        }
+        const copyHandoff = (kind) => copyAction('Copy conversation', () => handoff.text, { kind });
+        let filled = false;
+        // c. Signed out: the handoff stays in storage for its 2 minutes, so the page that loads after
+        // signing in still fills it.
+        signedIn.then((value) => {
+            if (value !== false || filled) return;
+            failureShown('c');
+            showToast({ text: `Sign in to ${NAMES[SITE]}, then the conversation will be filled in.`, actions: [copyHandoff('c')], ms: 0 });
+        });
+        // d. No composer, or it wouldn't take the text.
+        const showFailureD = () => {
+            failureShown('d');
+            showToast({ text: "Couldn't fill the message box.", actions: [copyHandoff('d'), feedbackAction('toast', { kind: 'd', handoff_id: handoff.id })], ms: 0 });
+        };
         const started = Date.now();
         while (Date.now() - started < 20000) {
             const editor = findComposer();
@@ -672,16 +1187,22 @@
                 await chrome.storage.local.remove(HANDOFF_KEY);
                 const landedAs = await insertText(editor, handoff.text);
                 if (landedAs) {
+                    filled = true;
+                    closeToast();
                     track('Retry Prefilled', { ...base, chars: handoff.text.length, landed_as: landedAs });
                     watchAfterPrefill(editor, handoff, landedAs);
                 } else {
                     track('Retry Prefill Failed', { ...base, reason: 'insert_failed', chars: handoff.text.length, signed_in: await signedIn });
+                    showFailureD();
                 }
                 return;
             }
             await tick(300);
         }
-        track('Retry Prefill Failed', { ...base, reason: 'no_composer', signed_in: await signedIn });
+        const signedInNow = await signedIn;
+        track('Retry Prefill Failed', { ...base, reason: 'no_composer', signed_in: signedInNow });
+        // Signed out already has its toast (c) and keeps the handoff for after sign-in.
+        if (signedInNow !== false) showFailureD();
     }
     receiveHandoff().catch((error) => reportError('receiveHandoff', error));
 })();

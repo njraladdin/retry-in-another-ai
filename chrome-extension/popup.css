@@ -1,0 +1,6 @@
+body { width: 340px; }
+main { padding: 14px 16px 10px; display: grid; gap: 14px; }
+ol { margin: 0; padding-left: 18px; display: grid; gap: 5px; }
+.vote { margin-top: 8px; }
+#saved-thanks { color: var(--ok); }
+footer { display: flex; gap: 6px; align-items: center; padding: 10px 16px 12px; border-top: 1px solid var(--line); font-size: 12.5px; }
