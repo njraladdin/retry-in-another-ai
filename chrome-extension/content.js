@@ -8,6 +8,8 @@
 //    the real messages, not what happens to be rendered; if that fails it falls back to the page's text.
 // 3. Completes the handoff in chrome.storage; the new tab, waiting for it, fills the composer (not
 //    sent). Every failure on either side shows a toast that says why and offers the text to copy.
+// 4. ▾ Save conversation, and every Continue or Copy (Recent), go to the background, which keeps them
+//    in the extension's IndexedDB on this computer (store.js); the toolbar popup lists them.
 //
 // Page structure this relies on (checked 2026-12-04, see harness/README.md):
 //   ChatGPT: one [data-turn-key=<user message id>] per exchange; the reply carries
@@ -142,6 +144,8 @@
     // What the last read dropped, for Retry Clicked: turns with no text, and API nodes the
     // content_type / recipient filters skipped (canvas, tool output, ...). Set by each reader.
     let readStats = { empty_turns: 0, skipped_nodes: 0 };
+    // The chat's own title when the API gave it (ChatGPT `title`, Claude `name`). Set by each reader.
+    let readTitle = '';
 
     // ---------------------------------------------------------------------------------------------
     // Styles
@@ -203,6 +207,7 @@
         .retry-menu .retry-dot { width: 14px; height: 14px; border-radius: 4px; flex: none; display: inline-block; }
         .retry-toast { width: max-content; max-width: min(380px, calc(100vw - 24px)); padding: 11px 12px 11px 14px; display: flex; gap: 10px; align-items: flex-start; }
         .retry-toast .retry-toast-body { flex: 1; }
+        .retry-toast .retry-toast-note { margin-top: 3px; color: var(--retry-muted); font-size: 12px; }
         .retry-toast .retry-toast-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
         .retry-toast .retry-toast-actions:empty { display: none; }
         .retry-toast button {
@@ -246,8 +251,10 @@
     }
 
     // ChatGPT API: GET /backend-api/conversation/<id> with the session's access token.
-    async function chatgptFromApi(assistantMessageId) {
+    // includeReply: end with the clicked reply itself (saving) instead of the prompt before it.
+    async function chatgptFromApi(assistantMessageId, includeReply = false) {
         readStats = { empty_turns: 0, skipped_nodes: 0 };
+        readTitle = '';
         const conversationId = (location.pathname.match(/\/c\/([0-9a-f-]{36})/) || [])[1];
         if (!conversationId) throw new Error('no conversation id in the URL');
         const session = await fetch('/api/auth/session', { credentials: 'include' }).then((r) => r.json());
@@ -259,8 +266,11 @@
         if (!response.ok) throw new Error(`conversation ${response.status}`);
         const data = await response.json();
         const mapping = data.mapping || {};
-        // Start from the clicked reply's parent, or (no id) from the current leaf.
-        let nodeId = assistantMessageId && mapping[assistantMessageId] ? mapping[assistantMessageId].parent : data.current_node;
+        readTitle = typeof data.title === 'string' ? data.title.trim() : '';
+        // Start from the clicked reply's parent (or the reply, to include it), or (no id) from the
+        // current leaf.
+        const clicked = assistantMessageId && mapping[assistantMessageId];
+        let nodeId = clicked ? (includeReply ? assistantMessageId : clicked.parent) : data.current_node;
         const chain = [];
         while (nodeId && mapping[nodeId]) {
             const node = mapping[nodeId];
@@ -284,12 +294,13 @@
             }
             nodeId = node.parent;
         }
-        return endAtLastUser(mergeAdjacent(chain));
+        return includeReply ? mergeAdjacent(chain) : endAtLastUser(mergeAdjacent(chain));
     }
 
     // Claude API: GET /api/organizations/<org>/chat_conversations/<uuid>?tree=True&rendering_mode=messages
-    async function claudeFromApi(assistantMessageUuid) {
+    async function claudeFromApi(assistantMessageUuid, includeReply = false) {
         readStats = { empty_turns: 0, skipped_nodes: 0 };
+        readTitle = '';
         const conversationId = (location.pathname.match(/\/chat\/([0-9a-f-]{36})/) || [])[1];
         if (!conversationId) throw new Error('no conversation id in the URL');
         const orgs = await fetch('/api/organizations', { credentials: 'include' }).then((r) => {
@@ -307,9 +318,10 @@
         );
         if (!response.ok) throw new Error(`conversation ${response.status}`);
         const data = await response.json();
+        readTitle = typeof data.name === 'string' ? data.name.trim() : '';
         const byId = new Map((data.chat_messages || []).map((m) => [m.uuid, m]));
         const start = byId.get(assistantMessageUuid);
-        let id = start ? start.parent_message_uuid : data.current_leaf_message_uuid;
+        let id = start ? (includeReply ? start.uuid : start.parent_message_uuid) : data.current_leaf_message_uuid;
         const chain = [];
         while (id && byId.has(id)) {
             const message = byId.get(id);
@@ -326,7 +338,7 @@
             }
             id = message.parent_message_uuid;
         }
-        return endAtLastUser(mergeAdjacent(chain));
+        return includeReply ? mergeAdjacent(chain) : endAtLastUser(mergeAdjacent(chain));
     }
 
     // Page fallbacks: what is rendered, in page order, up to the clicked reply.
@@ -344,8 +356,9 @@
         return clean(text);
     }
 
-    function chatgptFromPage(replyEl) {
+    function chatgptFromPage(replyEl, includeReply = false) {
         readStats = { empty_turns: 0, skipped_nodes: 0 };
+        readTitle = '';
         const messages = [];
         // After moving between chats ChatGPT keeps the previous chat's turns in the DOM, hidden, each
         // chat in its own <main>; read only the clicked reply's.
@@ -357,37 +370,40 @@
                 messages.push({ role: 'user', text: user || '[attached file]' });
             }
             const reply = turn.querySelector('[data-chatgpt-assistant-response]');
-            if (reply && reply.contains(replyEl)) break;
+            const isClicked = reply && reply.contains(replyEl);
+            if (isClicked && !includeReply) break;
             if (reply) messages.push({ role: 'assistant', text: visibleText(reply) });
+            if (isClicked) break;
         }
-        return endAtLastUser(mergeAdjacent(messages));
+        return includeReply ? mergeAdjacent(messages) : endAtLastUser(mergeAdjacent(messages));
     }
 
-    function claudeFromPage(article) {
+    function claudeFromPage(article, includeReply = false) {
         readStats = { empty_turns: 0, skipped_nodes: 0 };
+        readTitle = '';
         const messages = [];
         for (const row of document.querySelectorAll('article[data-perf-row]')) {
-            if (row === article) break;
+            if (row === article && !includeReply) break;
             const isUser = row.getAttribute('data-perf-row') === 'human';
             const body = isUser
                 ? row.querySelector('[data-testid="user-message"]')
                 : row.querySelector('[data-cds="Prose"]') || row.querySelector('[data-testid="assistant-message"]');
             messages.push({ role: isUser ? 'user' : 'assistant', text: visibleText(body) || (isUser ? '[attached file]' : '') });
+            if (row === article) break;
         }
-        return endAtLastUser(mergeAdjacent(messages));
+        return includeReply ? mergeAdjacent(messages) : endAtLastUser(mergeAdjacent(messages));
     }
 
     // ---------------------------------------------------------------------------------------------
     // What lands in the other AI's composer
     // ---------------------------------------------------------------------------------------------
     // A chat that began with a handoff starts with our own wrapper; retrying it again unwraps that
-    // first message so the transcript stays flat instead of nesting <conversation> blocks.
-    const HANDOFF_RE = /^I'm continuing a conversation I (?:started|had) with ([^\n]+?)\. Here it is so far:\s*<conversation>\s*([\s\S]*)<\/conversation>\s*Pick up from there and answer my latest message:\s*([\s\S]*)$/;
+    // first message so the transcript stays flat instead of nesting <conversation> blocks. A saved
+    // conversation (it ends with a reply) closes with "My next message:" instead.
+    const HANDOFF_RE = /^I'm continuing a conversation I (?:started|had) with ([^\n]+?)\. Here it is so far:\s*<conversation>\s*([\s\S]*)<\/conversation>\s*Pick up from there(?: and answer my latest message:|\. My next message:)\s*([\s\S]*)$/;
 
-    function formatHandoff(messages, from) {
-        const last = messages[messages.length - 1];
-        const earlier = messages.slice(0, -1);
-        if (!earlier.length) return last.text;
+    // The transcript of `earlier` and its opening line ("I'm continuing a conversation I ...").
+    function transcriptOf(earlier, from) {
         const names = [];
         const lines = [];
         earlier.forEach((m, i) => {
@@ -400,11 +416,22 @@
             }
         });
         if (!names.includes(NAMES[from])) names.push(NAMES[from]);
-        const transcript = lines.join('\n\n');
         const opening = names.length > 1 ? `had with ${names.join(' and ')}` : `started with ${names[0]}`;
         return `I'm continuing a conversation I ${opening}. Here it is so far:\n\n` +
-            `<conversation>\n${transcript}\n</conversation>\n\n` +
-            `Pick up from there and answer my latest message:\n\n${last.text}`;
+            `<conversation>\n${lines.join('\n\n')}\n</conversation>`;
+    }
+
+    function formatHandoff(messages, from) {
+        const last = messages[messages.length - 1];
+        const earlier = messages.slice(0, -1);
+        if (!earlier.length) return last.text;
+        return `${transcriptOf(earlier, from)}\n\nPick up from there and answer my latest message:\n\n${last.text}`;
+    }
+
+    // A saved conversation ends with a reply: the whole chat, then room for the next message.
+    function formatSaved(messages, from) {
+        if (messages[messages.length - 1].role === 'user') return formatHandoff(messages, from);
+        return `${transcriptOf(messages, from)}\n\nPick up from there. My next message:\n\n`;
     }
 
     const LAST_CLICK_KEY = 'retryLastClickAt';
@@ -431,24 +458,68 @@
 
     // Reads the conversation up to the clicked reply: the site's API first, the page's text if that
     // fails. Never throws; messages is [] when both come back empty.
-    async function readConversation({ replyId, replyEl }, handoffId) {
+    async function readConversation({ replyId, replyEl }, handoffId, { includeReply = false } = {}) {
         const startedAt = Date.now();
         let messages = [];
         let source = 'api';
         try {
-            messages = SITE === 'chatgpt' ? await chatgptFromApi(replyId) : await claudeFromApi(replyId);
+            messages = SITE === 'chatgpt' ? await chatgptFromApi(replyId, includeReply) : await claudeFromApi(replyId, includeReply);
             if (!messages.length) throw new Error('empty');
         } catch (error) {
             source = 'page';
             track('Retry API Failed', { site: SITE, handoff_id: handoffId, reason: String(error?.message || error).slice(0, 120) });
             try {
-                messages = SITE === 'chatgpt' ? chatgptFromPage(replyEl) : claudeFromPage(replyEl);
+                messages = SITE === 'chatgpt' ? chatgptFromPage(replyEl, includeReply) : claudeFromPage(replyEl, includeReply);
             } catch (pageError) {
                 reportError('readFromPage', pageError);
                 messages = [];
             }
         }
-        return { messages, source, apiMs: Date.now() - startedAt };
+        return { messages, source, apiMs: Date.now() - startedAt, title: readTitle };
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Keeping conversations (Saved and Recent). The background stores them in the extension's
+    // IndexedDB, on this computer only. Fire-and-forget: never in the way of a handoff.
+    // ---------------------------------------------------------------------------------------------
+    const TITLE_MAX = 60;
+    function conversationTitle(read) {
+        if (read.title) return read.title;
+        // The tab's title is the chat's on both sites ("<name> - Claude"); bare "ChatGPT" / "Claude" isn't.
+        const pageTitle = document.title.replace(/\s*[-|–]\s*(Claude|ChatGPT)\s*$/i, '').trim();
+        if (pageTitle && !/^(ChatGPT|Claude|New chat)$/i.test(pageTitle)) return pageTitle;
+        let first = read.messages.find((m) => m.role === 'user')?.text || '';
+        const wrapped = first.match(HANDOFF_RE);
+        if (wrapped) first = wrapped[3];
+        first = first.replace(/\s+/g, ' ').trim();
+        return first.length > TITLE_MAX ? `${first.slice(0, TITLE_MAX - 1).trimEnd()}…` : first || 'Untitled conversation';
+    }
+
+    function conversationRecord(read, text) {
+        const id = (location.pathname.match(SITE === 'chatgpt' ? /\/c\/([0-9a-f-]{36})/ : /\/chat\/([0-9a-f-]{36})/) || [])[1];
+        return {
+            conversation_id: id || location.pathname,
+            title: conversationTitle(read),
+            from_site: SITE,
+            source_url: location.origin + location.pathname,
+            messages: read.messages,
+            text
+        };
+    }
+
+    // Resolves to the background's answer ({ ok, is_update }), or { ok: false }.
+    function storeConversation(kind, read, text) {
+        return new Promise((resolve) => {
+            try {
+                chrome.runtime.sendMessage({ type: 'STORE_CONVERSATION', kind, conversation: conversationRecord(read, text) }, (answer) => {
+                    void chrome.runtime.lastError;
+                    resolve(answer || { ok: false });
+                });
+            } catch (error) {
+                reportError('storeConversation', error);
+                resolve({ ok: false });
+            }
+        });
     }
 
     // The properties Retry Clicked and Conversation Copied share, so copies read like continues.
@@ -570,9 +641,9 @@
 
     let currentToast = null;
     // { text, actions: [{ label, primary, onClick(button) }], anchor, kind } ; anchor null = top centre.
-    function showToast({ text, actions = [], anchor = null, ms = 15000 }) {
+    function showToast({ text, note = '', actions = [], anchor = null, ms = 15000 }) {
         closeToast();
-        const body = el('div', { class: 'retry-toast-body' }, [el('div', { text })]);
+        const body = el('div', { class: 'retry-toast-body' }, [el('div', { text }), note ? el('div', { class: 'retry-toast-note', text: note }) : null]);
         const row = el('div', { class: 'retry-toast-actions' });
         body.append(row);
         const toast = el('div', { class: `retry-ui retry-toast${isDark(anchor) ? ' retry-dark' : ''}`, role: 'status', 'aria-live': 'polite' }, [
@@ -685,6 +756,7 @@
         });
         storageSet(LAST_CLICK_KEY, clickedAt);
         await chrome.storage.local.set({ [HANDOFF_KEY]: { ...handoffBase, text, at: Date.now() } });
+        storeConversation('recent', read, text);
         if (!tabOpened) {
             // The browser refused the new tab. The handoff waits 2 minutes for one opened by hand.
             failureShown('blocked');
@@ -736,9 +808,32 @@
                 return;
             }
             track('Conversation Copied', { ...readProperties(read, target, handoffId, text), surface });
+            storeConversation('recent', read, text);
             if (kind) track('Fallback Copied', { site: SITE, kind });
             showToast({ anchor, text: 'Copied. Paste it into any AI.', ms: 4000 });
         }).catch((error) => reportError('onCopyConversation', error));
+    }
+
+    // ▾ Save conversation: the chat up to and including the clicked reply.
+    async function onSave(group, target) {
+        const anchor = group.querySelector('.retry-main') || group;
+        const read = await readConversation(target, null, { includeReply: true });
+        if (!read.messages.length) {
+            track('Retry Failed', { from: SITE, to: 'saved', handoff_id: null, reason: 'no_messages', surface: 'menu' });
+            showFailureA(target, anchor, null);
+            return;
+        }
+        const answer = await storeConversation('saved', read, formatSaved(read.messages, SITE));
+        if (!answer?.ok) {
+            showToast({ anchor, text: "Couldn't save this conversation.", actions: [feedbackAction('toast', { kind: 'save' })] });
+            return;
+        }
+        showToast({
+            anchor,
+            text: answer.is_update ? 'Saved again (updated). Find it in the extension\'s popup.' : 'Saved. Find it in the extension\'s popup.',
+            note: 'Click the extension\'s icon in the toolbar, top right ↗ (under the puzzle piece if it isn\'t pinned).',
+            ms: 7000
+        });
     }
 
     function onOtherAi(group, target, ai) {
@@ -759,12 +854,14 @@
     // ---------------------------------------------------------------------------------------------
     const COPY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
     const HELP_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>';
+    const SAVE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>';
     const DOT_ICON = '<span class="retry-dot" style="border:1.5px dashed currentColor;opacity:.45" aria-hidden="true"></span>';
 
     function menuItems(group, target) {
         return [
             { html: `${LOGOS[OTHER]}<span>Continue in ${NAMES[OTHER]}</span>`, run: () => onContinue(group, target, 'menu') },
             { html: `${COPY_ICON}<span>Copy conversation</span><span class="retry-hint">paste into any AI</span>`, run: () => onCopyConversation(group, target, 'menu') },
+            { html: `${SAVE_ICON}<span>Save conversation</span><span class="retry-hint">on this computer</span>`, run: () => onSave(group, target).catch((error) => reportError('onSave', error)) },
             'divider',
             ...OTHER_AIS.map((ai) => ({ html: `${DOT_ICON}<span>${ai}</span><span class="retry-soon">soon</span>`, run: () => onOtherAi(group, target, ai) })),
             'divider',
@@ -868,7 +965,7 @@
         caret.setAttribute('data-turn-action-width', 'content');
         caret.setAttribute('aria-haspopup', 'menu');
         caret.setAttribute('aria-expanded', 'false');
-        caret.setAttribute('aria-label', 'More: copy conversation, other AIs, feedback');
+        caret.setAttribute('aria-label', 'More: copy or save the conversation, other AIs, feedback');
         caret.title = 'More options';
         caret.innerHTML = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
         caret.addEventListener('click', (event) => {

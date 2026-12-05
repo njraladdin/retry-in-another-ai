@@ -5,8 +5,9 @@ Plain MV3, no build step: this folder is the extension. Load it unpacked from `c
 | File | |
 |---|---|
 | `content.js` | the "Continue in X ▾" pill and its menu on chatgpt.com and claude.ai, the failure toasts, and filling the other site's composer |
-| `background.js` | service worker: forwards `TRACK` messages to Mixpanel; opens `feedback.html` for the content script |
-| `popup.html/.js/.css` | the toolbar popup: how to use it, the "saved conversations" teaser, feedback link |
+| `background.js` | service worker: forwards `TRACK` messages to Mixpanel; opens `feedback.html` for the content script; stores saved and recent conversations (`STORE_CONVERSATION`) |
+| `store.js` | saved and recent conversations in the extension's IndexedDB, on this computer only (used by the background and the popup) |
+| `popup.html/.js/.css` | the toolbar popup: Saved and Recent lists with search and per-item actions, how to use it, feedback link |
 | `feedback.html/.js/.css` | the "Something wrong?" form; writes to Firestore (`retry-in-another-ai-landing`) through its REST API |
 | `pages.css` | styles shared by the popup and the feedback page |
 | `mixpanel.js` | Mixpanel tracking (adapted from maxmemory). project 4090149 |
