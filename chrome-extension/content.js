@@ -172,7 +172,7 @@
         .retry-in-another-ai > button:hover, .retry-in-another-ai.retry-open > .retry-caret { background: rgba(127, 127, 127, 0.12); }
         .retry-in-another-ai > button:focus-visible { outline: 2px solid rgba(127, 127, 127, 0.6); outline-offset: -2px; }
         .retry-in-another-ai > button[disabled] { opacity: 0.5; cursor: progress; }
-        .retry-in-another-ai svg.retry-logo { width: 14px; height: 14px; border-radius: 3px; flex: none; }
+        .retry-in-another-ai svg.retry-logo, .retry-menu svg.retry-logo { width: 14px; height: 14px; border-radius: 3px; flex: none; }
 
         /* Menu and toasts live on <body> (fixed), so Claude's hover-only bar can't hide them. */
         .retry-ui {
