@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Something wrong? · Retry in Another AI</title>
+  <link rel="stylesheet" href="pages.css">
+  <link rel="stylesheet" href="feedback.css">
+</head>
+<body>
+  <main>
+    <header class="brand">
+      <img src="icons/icon48.png" alt="">
+      <h1>Retry in Another AI</h1>
+    </header>
+
+    <form id="form" novalidate>
+      <label for="message">What happened, or what do you wish it did?</label>
+      <textarea id="message" rows="7" maxlength="5000" required></textarea>
+      <label for="email">Your email, if you'd like a reply <span class="muted">(optional)</span></label>
+      <input id="email" type="email" maxlength="200" autocomplete="email">
+      <p class="muted small">Sent with the extension's version, the site and a random device id, so I can match it
+        to what went wrong. Not your conversation.</p>
+      <div class="row">
+        <button type="submit" class="primary" id="send">Send</button>
+        <span id="status" role="status" aria-live="polite"></span>
+      </div>
+    </form>
+
+    <div id="thanks" class="card" hidden>
+      <p><b>Thanks, I read every one of these.</b></p>
+    </div>
+
+    <p class="muted small footer">Or find me on X: <a href="https://x.com/njraladdin" target="_blank" rel="noopener">@njraladdin</a></p>
+  </main>
+  <script src="feedback.js"></script>
+</body>
+</html>

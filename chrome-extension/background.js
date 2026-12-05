@@ -1,5 +1,7 @@
 // Background service worker: forwards tracking from the content script to Mixpanel.
-// Content scripts send { type: 'TRACK', event, properties } and { type: 'ERROR', error }.
+// Content scripts send { type: 'TRACK', event, properties } and { type: 'ERROR', error }; the popup and
+// the feedback page send TRACK too. { type: 'OPEN_FEEDBACK', query } opens feedback.html in a new tab
+// (a web page can't open chrome-extension:// URLs itself; tabs.create needs no permission).
 import { trackEvent, trackError, trackExtensionInstalled, getDeviceId } from './mixpanel.js';
 
 const UNINSTALL_URL = 'https://retryinanotherai.web.app/uninstalled.html';
@@ -33,6 +35,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     console.log('[track] Error', message.error);
     trackError({ ...message.error, context: `${message.error.context || ''} ${pageHost || ''}`.trim() })
       .finally(() => sendResponse({ ok: true }));
+    return true;
+  }
+  if (message?.type === 'OPEN_FEEDBACK') {
+    const query = typeof message.query === 'string' ? message.query : '';
+    chrome.tabs.create({ url: chrome.runtime.getURL(`feedback.html${query ? `?${query}` : ''}`) })
+      .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
     return true;
   }
   return false;

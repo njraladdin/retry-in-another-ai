@@ -19,6 +19,13 @@ node chrome-extension/harness/serve.js        (or: npm --prefix chrome-extension
    call again goes through.
 
 Both sites' CSPs refuse scripts and fetches from localhost, which is why the code travels in `window.name`.
+
+**From a cloud session** (the local server isn't reachable from the pane): push the branch, open the repo on
+github.com in the pane (signed in), and pack there with the pane's JavaScript tool. Same-origin `fetch` of
+`/njraladdin/retry-in-another-ai/raw/<branch>/chrome-extension/<file>` reads `content.js`, `harness/stub.js`,
+`harness/boot.js` and `manifest.json`; build `window.name` exactly as `load.html` does, then `navigate` to the
+site. Going chatgpt.com → claude.ai directly clears `window.name`, so pack on GitHub again before the second site.
+The pane blocks tabs a page opens (`window.open` returns null), and denies the clipboard to pages.
 After editing an extension file, start again from step 1. A reload clears `window.name`, but step 3 kept the
 code in the tab's sessionStorage: `new Function(sessionStorage.retryHarness)()`. Moving between chats
 inside either site doesn't reload, so the script keeps running, as it would in the extension.
@@ -27,7 +34,7 @@ On the page, `window.__retry` has:
 
 | | |
 |---|---|
-| `__retry.buttons()` | the Retry buttons on the page: text, which style, visible or not |
+| `__retry.buttons()` | the Continue pills on the page: text, visible or not |
 | `__retry.events()` | the analytics events the page sent (`TRACK` messages), in order |
 | `__retry.sent` | every `chrome.runtime.sendMessage` |
 | `__retry.store` | the stubbed `chrome.storage.local` (in memory, gone on reload) |
@@ -89,3 +96,20 @@ out scrubbed (`[email]`, `[secret]`); `edited` was true after typing before send
 - Without page focus neither editor accepts the paste or `insertText`: click into the composer first (in the
   same `browser_batch` as the injection), or the walk shows `Prefill Failed reason:insert_failed`.
 - The first `new Function` after a navigation can hit the CSP; the same call again goes through.
+
+**2026-12-05, 1.2.0 (Continue + ▾ menu, instant tab, failure toasts):** packed from GitHub in the pane, API path on.
+- ChatGPT (dark, 1024 px): "Continue in Claude ▾" sits in the action bar's row after ChatGPT's own buttons, nothing
+  shifted. With the reply column squeezed to 300 px the pill wraps to a second line under the bar; the site's
+  buttons stay put. The ▾ menu opens below (above when there's no room), in the site's dark theme; arrow keys and
+  Escape work; Copy conversation read through the API and showed "Copied".
+- Continue: `window.open` ran 2 ms after the click, before the first API request. The pane blocks tabs a page
+  opens, which showed the "browser blocked the new tab" toast with Open Claude / Copy conversation.
+- claude.ai/new and chatgpt.com: seeded with a *pending* handoff, completed 2.5–3 s later; both composers filled
+  (`Retry Handoff Received waited_ms` 2540 / 3071, then `Retry Prefilled paste`). Composers cleared afterwards.
+- Toasts on the real sites: b (handoff marked failed) on chatgpt.com; c (signed out, faked by answering
+  `/api/organizations` with 403) on claude.ai, which keeps the handoff and shows no d after the 20 s wait; d (composer
+  hidden with CSS) on claude.ai.
+- Claude chat: the pill follows Claude's buttons; the menu stays open after the pointer leaves the hover-only bar;
+  Gemini shows the vote toast; a round trip (ChatGPT → Claude → ChatGPT) gives one flat transcript.
+- Not checkable in the pane: the clipboard (the pane denies it to pages; checked in Chromium with the unpacked
+  extension instead), and the popup and feedback page (extension pages; also checked there).
