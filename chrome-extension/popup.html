@@ -16,29 +16,39 @@
       </div>
     </header>
 
-    <!-- Sections are separate blocks so later releases can add their own (saved chats, account). -->
-    <section id="how">
-      <h2>How to use</h2>
+    <!-- Sections are separate blocks so later releases can add their own (account). -->
+    <section id="library" aria-label="Your conversations">
+      <div class="tabs" role="tablist">
+        <button type="button" role="tab" id="tab-saved" data-tab="saved" aria-selected="true">Saved <span class="count" id="count-saved"></span></button>
+        <button type="button" role="tab" id="tab-recent" data-tab="recent" aria-selected="false">Recent <span class="count" id="count-recent"></span></button>
+      </div>
+      <input type="search" id="search" placeholder="Search your conversations" aria-label="Search your conversations" autocomplete="off" spellcheck="false">
+      <p class="muted small" id="search-status" hidden></p>
+      <ul class="items" id="items" aria-live="polite"></ul>
+      <div class="empty card" id="empty" hidden></div>
+      <div class="recent-settings" id="recent-settings" hidden>
+        <label class="switch"><input type="checkbox" id="keep-recent"> <span>Keep recent conversations on this computer</span></label>
+        <button type="button" class="linkish" id="clear-recent">Clear recent</button>
+      </div>
+      <p class="muted small stored">Stored only on this computer. Uninstalling the extension removes them.</p>
+    </section>
+
+    <details id="how">
+      <summary>How to use</summary>
       <ol>
         <li>Under any reply on <b>ChatGPT</b> or <b>Claude</b>, click <b>Continue in Claude</b> (or <b>Continue in ChatGPT</b>).</li>
         <li>The other AI opens with the conversation so far in its message box, ready to send.</li>
-        <li>The <b>▾</b> next to the button can <b>copy the conversation</b> to paste into any AI.</li>
+        <li>The <b>▾</b> next to the button can <b>copy</b> the conversation to paste into any AI, or <b>save</b> it here.</li>
       </ol>
-    </section>
-
-    <section id="saved">
-      <h2>Saved conversations</h2>
-      <div class="card">
-        <p>Coming soon: save conversations and reuse them anywhere.</p>
-        <p class="vote"><button type="button" class="linkish" id="saved-more">Tell me more</button><span id="saved-thanks" hidden>Thanks, noted</span></p>
-      </div>
-    </section>
+    </details>
   </main>
   <footer>
     <button type="button" class="linkish" id="feedback">Something wrong?</button>
     <span class="muted">·</span>
+    <span class="muted">Questions? <a href="https://x.com/njraladdin" target="_blank" rel="noopener">@njraladdin on X</a></span>
+    <span class="muted">·</span>
     <span class="muted" id="version"></span>
   </footer>
-  <script src="popup.js"></script>
+  <script type="module" src="popup.js"></script>
 </body>
 </html>

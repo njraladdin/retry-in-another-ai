@@ -119,3 +119,13 @@ Row for `research/watching.md`:
 ## How this run went
 Written from the pool and chunk 1. The IndexedDB-quota claim is from how Chrome's storage quota works for
 extension origins. I haven't run it in this extension, so the builder checks it first (above).
+
+## Build log
+- **2026-12-05, re-check:** the storage claim holds. `navigator.storage.estimate()` in the unpacked extension (Chromium,
+  no `unlimitedStorage`) reports a quota of 10,737 MB on the extension origin, in the popup and the service worker.
+  Nothing else in the ticket depended on the sites.
+- **Chunk 1 (one commit):** `store.js` (IndexedDB: `items` for the list, `bodies` for the content), the background's
+  `STORE_CONVERSATION`, ▾ Save conversation, Recent on Continue and Copy, the popup's Saved/Recent lists with search
+  and per-item actions, the privacy policy paragraph, manifest 1.3.0. Checked in Chromium (mock pages) and with 300 +
+  50 generated 128k-character chats.
+- **Walk:** both real sites in the pane (harness README, *Walks*, 1.3.0). Report: `2026-12-05-wide-release-2.report.md`.

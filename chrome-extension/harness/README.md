@@ -113,3 +113,18 @@ out scrubbed (`[email]`, `[secret]`); `edited` was true after typing before send
   Gemini shows the vote toast; a round trip (ChatGPT → Claude → ChatGPT) gives one flat transcript.
 - Not checkable in the pane: the clipboard (the pane denies it to pages; checked in Chromium with the unpacked
   extension instead), and the popup and feedback page (extension pages; also checked there).
+
+**2026-12-05, 1.3.0 (Save conversation, Recent):** packed from GitHub in the pane; saves and recents show up as
+`STORE_CONVERSATION` messages in `__retry.sent` (the harness has no background or IndexedDB).
+- ChatGPT chat ("Prime number answer"): the ▾ menu shows Save conversation after Copy. Save under the last reply,
+  API path: four messages ending with the reply, the chat's own title, the `/c/<id>` URL, text ending "Pick up from
+  there. My next message:", and the "Saved" toast with its toolbar pointer. Page path: the same messages and title
+  (from the tab's title). Continue: a `recent` record identical to the handoff text (the pane blocked the tab as
+  before). Copy stores no recent in the pane, because the pane denies the clipboard (only a successful copy counts).
+- Claude chat ("Prime number square", itself a round trip): Save, API and page path, gave the same text with one
+  flat `<conversation>` ("had with ChatGPT and Claude"); Continue gave a `recent` record ending at the prompt.
+- claude.ai/new seeded with the saved text as a popup Continue would write it (`from: 'claude'`, `to: 'claude'`):
+  `Retry Prefilled paste`, the composer showed the transcript ending "Pick up from there. My next message:".
+  Composer cleared afterwards.
+- Not checkable in the pane: the popup and IndexedDB (extension pages; checked in Chromium with the unpacked
+  extension and mock pages for both sites, plus 300 saved + 50 recent generated 128k-character chats).
