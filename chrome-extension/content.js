@@ -34,6 +34,113 @@
         }
     }
 
+    // The background turns this into an `Error` event (mixpanel.js trackError). Each distinct error
+    // once per page load: scan() runs on every DOM change and would otherwise repeat it.
+    const reportedErrors = new Set();
+    function reportError(functionName, error) {
+        const key = `${functionName}:${error?.message || error}`;
+        if (reportedErrors.has(key)) return;
+        reportedErrors.add(key);
+        try {
+            chrome.runtime.sendMessage({
+                type: 'ERROR',
+                error: {
+                    type: error?.name || typeof error,
+                    message: String(error?.message || error).slice(0, 200),
+                    stack: String(error?.stack || '').slice(0, 200),
+                    context: `${SITE}:${functionName}`,
+                    functionName
+                }
+            }, () => void chrome.runtime.lastError);
+        } catch {
+            // extension reloaded or context gone
+        }
+    }
+
+    const storageGet = async (key) => {
+        try { return (await chrome.storage.local.get([key]))[key]; } catch { return undefined; }
+    };
+    const storageSet = async (key, value) => {
+        try { await chrome.storage.local.set({ [key]: value }); } catch { /* ignore */ }
+    };
+
+    // Is the user signed in on this site? true / false, or null when we can't tell. Never throws.
+    async function checkSignedIn() {
+        try {
+            if (SITE === 'chatgpt') {
+                const session = await fetch('/api/auth/session', { credentials: 'include' }).then((r) => r.json());
+                return Boolean(session?.accessToken);
+            }
+            if (location.pathname.startsWith('/login')) return false;
+            const response = await fetch('/api/organizations', { credentials: 'include' });
+            return response.ok;
+        } catch {
+            return null;
+        }
+    }
+    const withTimeout = (promise, ms, fallback) =>
+        Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(fallback), ms))]);
+
+    // ---------------------------------------------------------------------------------------------
+    // The snippet: what the person was retrying, scrubbed here before it leaves the browser, then
+    // cut to 200 characters. Catches emails, phone numbers, card numbers and keys; not names.
+    // ---------------------------------------------------------------------------------------------
+    const SNIPPET_MAX = 200;
+
+    function luhn(digits) {
+        let sum = 0;
+        for (let i = 0; i < digits.length; i++) {
+            let d = Number(digits[digits.length - 1 - i]);
+            if (i % 2) { d *= 2; if (d > 9) d -= 9; }
+            sum += d;
+        }
+        return sum % 10 === 0;
+    }
+
+    function scrub(text) {
+        let count = 0;
+        const sub = (re, fn) => {
+            text = text.replace(re, (...args) => {
+                const out = typeof fn === 'function' ? fn(...args) : fn;
+                if (out !== args[0]) count++;
+                return out;
+            });
+        };
+        // File names are never sent; the marker stays (not counted as a redaction).
+        text = text.replace(/\[attached file:[^\]\n]*\]/g, '[attached file]');
+        sub(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, '[secret]'); // JWT
+        sub(/\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|AKIA[0-9A-Z]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abposr]-[A-Za-z0-9-]{8,})/g, '[secret]');
+        // Long base64 / hex runs (tokens, keys). A path or slug made of short words is left alone.
+        sub(/[A-Za-z0-9+/=_-]{32,}/g, (m) => {
+            if (/^[0-9a-fA-F]{32,}$/.test(m)) return '[secret]';
+            const longest = Math.max(...m.split(/[/_-]/).map((s) => s.length));
+            return /\d/.test(m) && /[A-Za-z]/.test(m) && longest >= 16 ? '[secret]' : m;
+        });
+        sub(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]');
+        // Card-shaped: 13-19 digits, optionally grouped by spaces or dashes, passing Luhn.
+        sub(/(?<![A-Za-z0-9])\d(?:[ -]?\d){12,18}(?![A-Za-z0-9])/g, (m) => (luhn(m.replace(/\D/g, '')) ? '[card]' : m));
+        // Phone-shaped: 7+ digits with common separators. Dates (2026-12-05) are left alone.
+        sub(/(?<![A-Za-z0-9])\+?\(?\d[\d\s().-]{5,}\d(?![A-Za-z0-9])/g, (m) => {
+            const digits = m.replace(/\D/g, '');
+            if (digits.length < 7 || /^\d{4}[-./]\d{1,2}[-./]\d{1,2}$/.test(m.trim())) return m;
+            return '[phone]';
+        });
+        return { text, count };
+    }
+
+    function makeSnippet(messages) {
+        let latest = messages[messages.length - 1]?.text || '';
+        // A chat that is itself a handoff: the question is after our wrapper.
+        const wrapped = latest.match(HANDOFF_RE);
+        if (wrapped) latest = wrapped[3];
+        const { text, count } = scrub(latest.trim());
+        return { snippet: text.slice(0, SNIPPET_MAX), snippet_redactions: count };
+    }
+
+    // What the last read dropped, for Retry Clicked: turns with no text, and API nodes the
+    // content_type / recipient filters skipped (canvas, tool output, ...). Set by each reader.
+    let readStats = { empty_turns: 0, skipped_nodes: 0 };
+
     // ---------------------------------------------------------------------------------------------
     // Styles
     // ---------------------------------------------------------------------------------------------
@@ -70,7 +177,7 @@
     function mergeAdjacent(messages) {
         const out = [];
         for (const m of messages) {
-            if (!m.text) continue;
+            if (!m.text) { readStats.empty_turns++; continue; }
             const last = out[out.length - 1];
             if (last && last.role === m.role) last.text += `\n\n${m.text}`;
             else out.push({ ...m });
@@ -86,6 +193,7 @@
 
     // ChatGPT API: GET /backend-api/conversation/<id> with the session's access token.
     async function chatgptFromApi(assistantMessageId) {
+        readStats = { empty_turns: 0, skipped_nodes: 0 };
         const conversationId = (location.pathname.match(/\/c\/([0-9a-f-]{36})/) || [])[1];
         if (!conversationId) throw new Error('no conversation id in the URL');
         const session = await fetch('/api/auth/session', { credentials: 'include' }).then((r) => r.json());
@@ -114,7 +222,11 @@
                     });
                     const files = (message.metadata?.attachments || []).map((a) => `[attached file: ${a.name}]`);
                     chain.unshift({ role, text: clean([...parts, ...files].join('\n')) });
+                } else if (role === 'user' || role === 'assistant' || role === 'tool') {
+                    readStats.skipped_nodes++;
                 }
+            } else if (message && !message.metadata?.is_visually_hidden_from_conversation && message.author?.role !== 'system') {
+                readStats.skipped_nodes++;
             }
             nodeId = node.parent;
         }
@@ -123,6 +235,7 @@
 
     // Claude API: GET /api/organizations/<org>/chat_conversations/<uuid>?tree=True&rendering_mode=messages
     async function claudeFromApi(assistantMessageUuid) {
+        readStats = { empty_turns: 0, skipped_nodes: 0 };
         const conversationId = (location.pathname.match(/\/chat\/([0-9a-f-]{36})/) || [])[1];
         if (!conversationId) throw new Error('no conversation id in the URL');
         const orgs = await fetch('/api/organizations', { credentials: 'include' }).then((r) => {
@@ -151,6 +264,8 @@
                 const text = Array.isArray(message.content) && message.content.length
                     ? message.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n\n')
                     : message.text;
+                // Content blocks other than text (tool use and results, thinking) are left out.
+                if (Array.isArray(message.content)) readStats.skipped_nodes += message.content.filter((c) => c.type !== 'text').length;
                 const files = [...(message.attachments || []), ...(message.files || message.files_v2 || [])]
                     .map((f) => `[attached file: ${f.file_name || f.name || 'file'}]`);
                 chain.unshift({ role, text: clean([text, ...files].filter(Boolean).join('\n')) });
@@ -176,6 +291,7 @@
     }
 
     function chatgptFromPage(replyEl) {
+        readStats = { empty_turns: 0, skipped_nodes: 0 };
         const messages = [];
         // After moving between chats ChatGPT keeps the previous chat's turns in the DOM, hidden, each
         // chat in its own <main>; read only the clicked reply's.
@@ -194,6 +310,7 @@
     }
 
     function claudeFromPage(article) {
+        readStats = { empty_turns: 0, skipped_nodes: 0 };
         const messages = [];
         for (const row of document.querySelectorAll('article[data-perf-row]')) {
             if (row === article) break;
@@ -236,27 +353,70 @@
             `Pick up from there and answer my latest message:\n\n${last.text}`;
     }
 
+    const LAST_CLICK_KEY = 'retryLastClickAt';
+
+    // 0 = the latest reply on the page, 1 = the one before it, ...
+    function replyIndexFromEnd(replyEl) {
+        const replies = SITE === 'chatgpt'
+            ? [...(replyEl.closest('main') || document).querySelectorAll('[data-chatgpt-assistant-response]')]
+            : [...document.querySelectorAll('article[data-perf-row="assistant"]')];
+        const i = replies.indexOf(replyEl);
+        return i < 0 ? null : replies.length - 1 - i;
+    }
+
     async function onRetryClick(button, { replyId, replyEl }) {
+        const handoffId = crypto.randomUUID();
+        const clickedAt = Date.now();
         button.disabled = true;
-        let messages = [];
-        let source = 'api';
         try {
-            messages = SITE === 'chatgpt' ? await chatgptFromApi(replyId) : await claudeFromApi(replyId);
-            if (!messages.length) throw new Error('empty');
+            let messages = [];
+            let source = 'api';
+            try {
+                messages = SITE === 'chatgpt' ? await chatgptFromApi(replyId) : await claudeFromApi(replyId);
+                if (!messages.length) throw new Error('empty');
+            } catch (error) {
+                source = 'page';
+                track('Retry API Failed', { site: SITE, handoff_id: handoffId, reason: String(error?.message || error).slice(0, 120) });
+                messages = SITE === 'chatgpt' ? chatgptFromPage(replyEl) : claudeFromPage(replyEl);
+            }
+            const apiMs = Date.now() - clickedAt;
+            button.disabled = false;
+            if (!messages.length) {
+                track('Retry Failed', { from: SITE, to: OTHER, handoff_id: handoffId, reason: 'no_messages' });
+                return;
+            }
+            const text = formatHandoff(messages, SITE);
+            const all = messages.map((m) => m.text).join('\n');
+            const lastClickAt = await storageGet(LAST_CLICK_KEY);
+            track('Retry Clicked', {
+                from: SITE,
+                to: OTHER,
+                handoff_id: handoffId,
+                messages: messages.length,
+                chars: text.length,
+                user_chars: messages.filter((m) => m.role === 'user').reduce((n, m) => n + m.text.length, 0),
+                assistant_chars: messages.filter((m) => m.role === 'assistant').reduce((n, m) => n + m.text.length, 0),
+                empty_turns: readStats.empty_turns,
+                skipped_nodes: readStats.skipped_nodes,
+                source,
+                api_ms: apiMs,
+                reply_index_from_end: replyIndexFromEnd(replyEl),
+                attachments: (all.match(/\[attached file/g) || []).length,
+                images: (all.match(/\[image\]/g) || []).length,
+                is_round_trip: messages[0].role === 'user' && HANDOFF_RE.test(messages[0].text),
+                ms_since_last_click: typeof lastClickAt === 'number' ? clickedAt - lastClickAt : null,
+                ...makeSnippet(messages)
+            });
+            storageSet(LAST_CLICK_KEY, clickedAt);
+            await chrome.storage.local.set({ [HANDOFF_KEY]: { to: OTHER, from: SITE, text, at: Date.now(), id: handoffId } });
+            // null when Chrome's popup blocker refused it (the click's user activation can expire
+            // while the API reads above are awaited).
+            const tab = window.open(OPEN_URL[OTHER], '_blank');
+            track('Retry Tab Opened', { from: SITE, to: OTHER, handoff_id: handoffId, ok: tab != null, ms_since_click: Date.now() - clickedAt });
         } catch (error) {
-            source = 'page';
-            track('Retry API Failed', { site: SITE, reason: String(error?.message || error).slice(0, 120) });
-            messages = SITE === 'chatgpt' ? chatgptFromPage(replyEl) : claudeFromPage(replyEl);
+            button.disabled = false;
+            reportError('onRetryClick', error);
         }
-        button.disabled = false;
-        if (!messages.length) {
-            track('Retry Failed', { from: SITE, to: OTHER, reason: 'no_messages' });
-            return;
-        }
-        const text = formatHandoff(messages, SITE);
-        track('Retry Clicked', { from: SITE, to: OTHER, messages: messages.length, chars: text.length, source });
-        await chrome.storage.local.set({ [HANDOFF_KEY]: { to: OTHER, from: SITE, text, at: Date.now() } });
-        window.open(OPEN_URL[OTHER], '_blank');
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -315,11 +475,60 @@
                 else addClaudeButtons();
             } catch (error) {
                 console.warn('[Retry in Another AI] adding buttons failed', error);
+                reportError('scan', error);
             }
         }, 150);
     }
     new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true });
     scan();
+
+    // ---------------------------------------------------------------------------------------------
+    // Reach and health: Site Active (once a day per site) and Buttons Missing (replies on the page
+    // but none got a button, as happened unnoticed with 1.0).
+    // ---------------------------------------------------------------------------------------------
+    const SITE_ACTIVE_KEY = 'retrySiteActive';
+    const countReplies = () => document.querySelectorAll(SITE === 'chatgpt'
+        ? '[data-chatgpt-assistant-response]'
+        : 'article[data-perf-row="assistant"]').length;
+    const countBars = () => document.querySelectorAll(SITE === 'chatgpt'
+        ? '.turn-action-controls button[aria-label="Copy"]'
+        : '[data-testid="message-actions"]').length;
+    const countButtons = () => document.querySelectorAll('.retry-in-another-ai').length;
+
+    async function sendSiteActive() {
+        try {
+            const today = new Date().toISOString().slice(0, 10);
+            const sent = (await storageGet(SITE_ACTIVE_KEY)) || {};
+            if (sent[SITE] === today) return;
+            await storageSet(SITE_ACTIVE_KEY, { ...sent, [SITE]: today });
+            track('Site Active', { site: SITE, signed_in: await withTimeout(checkSignedIn(), 5000, null), buttons_added: countButtons() });
+        } catch (error) {
+            reportError('sendSiteActive', error);
+        }
+    }
+
+    // Checked every 30 s for 10 minutes; fires when two checks in a row see replies and no button
+    // (a reply still streaming has no action bar yet).
+    let missingSeen = 0;
+    let missingChecks = 0;
+    const missingTimer = setInterval(() => {
+        try {
+            missingChecks++;
+            const replies = countReplies();
+            if (replies > 0 && countButtons() === 0) missingSeen++;
+            else missingSeen = 0;
+            if (missingSeen >= 2) {
+                track('Buttons Missing', { site: SITE, replies_found: replies, bars_found: countBars(), path_kind: location.pathname.split('/')[1] || '' });
+                clearInterval(missingTimer);
+            } else if (missingChecks >= 20) {
+                clearInterval(missingTimer);
+            }
+        } catch (error) {
+            clearInterval(missingTimer);
+            reportError('buttonsMissing', error);
+        }
+    }, 30000);
+    setTimeout(sendSiteActive, 30000);
 
     // ---------------------------------------------------------------------------------------------
     // Receiving a handoff: fill the composer (not send)
@@ -334,6 +543,8 @@
 
     const tick = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+    // Fills the composer. Returns how the text landed: 'paste' (the editor handled our paste event;
+    // Claude may have turned it into an attachment), 'insertText', or null when nothing landed.
     async function insertText(editor, text) {
         // Both sites restore an unsent draft shortly after the composer appears; let that land, then
         // clear it so the handoff replaces it instead of being appended to it.
@@ -349,17 +560,109 @@
         // The editor cancels a paste it handled (it may have become an attachment, with no text).
         const handled = !editor.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
         await tick(50);
-        if (handled || clean(editor.innerText)) return true;
+        if (handled || clean(editor.innerText)) return 'paste';
         document.execCommand('insertText', false, text);
-        return Boolean(clean(editor.innerText));
+        return clean(editor.innerText) ? 'insertText' : null;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // After the prefill: did they send it (Retry Sent), and did the site refuse it (Retry Send Error)?
+    // ---------------------------------------------------------------------------------------------
+    const SEND_WATCH_MS = 10 * 60 * 1000;
+    const SEND_ERROR_WINDOW_MS = 15000;
+    const SEND_BUTTON = SITE === 'chatgpt'
+        ? '#composer-submit-button, button[data-testid="send-button"], form button[type="submit"][aria-label="Send" i]'
+        : 'button[aria-label="Send message" i], button[aria-label="Send" i]';
+    // The site's own error wording (UI text, never the user's). Matched only outside message bodies.
+    const SEND_ERROR_RE = /too long|too large|exceeds? (?:the )?(?:length|context|message) limit|length limit/i;
+    const MESSAGE_BODY = '[data-message-author-role], [data-testid="user-message"], [data-perf-row], .ProseMirror, [contenteditable="true"], .retry-in-another-ai';
+
+    function watchAfterPrefill(editor, handoff, landedAs) {
+        const prefilledAt = Date.now();
+        const norm = (t) => clean(t).replace(/\s+/g, ' ');
+        const baseline = norm(findComposer()?.innerText || editor.innerText || '');
+        let sentAt = 0;
+        let errorSent = false;
+        const stopAt = prefilledAt + SEND_WATCH_MS;
+
+        const onSend = () => {
+            if (sentAt) return;
+            sentAt = Date.now();
+            const now = norm(findComposer()?.innerText || '');
+            const edited = now.length !== baseline.length || now.slice(0, 200) !== baseline.slice(0, 200);
+            track('Retry Sent', { site: SITE, from: handoff.from, handoff_id: handoff.id, ms_after_prefill: sentAt - prefilledAt, edited, landed_as: landedAs });
+            document.removeEventListener('keydown', onKey, true);
+            document.removeEventListener('click', onClick, true);
+            document.removeEventListener('submit', onSubmit, true);
+            setTimeout(stop, SEND_ERROR_WINDOW_MS);
+        };
+        const onKey = (event) => {
+            try {
+                if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+                const composer = findComposer();
+                if (composer && composer.contains(event.target)) onSend();
+            } catch { /* never break the page */ }
+        };
+        const onClick = (event) => {
+            try {
+                if (event.target?.closest?.(SEND_BUTTON)) onSend();
+            } catch { /* never break the page */ }
+        };
+        // The composer's form being submitted, however the site triggers it.
+        const onSubmit = (event) => {
+            try {
+                const composer = findComposer();
+                if (composer && event.target?.contains?.(composer)) onSend();
+            } catch { /* never break the page */ }
+        };
+        const observer = new MutationObserver((records) => {
+            try {
+                if (errorSent) return;
+                for (const record of records) {
+                    for (const node of record.addedNodes) {
+                        const el = node.nodeType === 1 ? node : node.parentElement;
+                        if (!el || el.closest(MESSAGE_BODY)) continue;
+                        const text = (el.innerText || el.textContent || '').trim();
+                        if (!text || text.length > 300 || !SEND_ERROR_RE.test(text)) continue;
+                        errorSent = true;
+                        track('Retry Send Error', {
+                            site: SITE, from: handoff.from, handoff_id: handoff.id,
+                            reason: /too long|length|limit|too large/i.test(text) ? 'too_long' : 'other',
+                            site_message: text.slice(0, 120), before_send: !sentAt, chars: handoff.text.length
+                        });
+                        return;
+                    }
+                }
+            } catch { /* never break the page */ }
+        });
+        const stop = () => {
+            document.removeEventListener('keydown', onKey, true);
+            document.removeEventListener('click', onClick, true);
+            document.removeEventListener('submit', onSubmit, true);
+            observer.disconnect();
+            clearInterval(timer);
+        };
+        // Stop at 10 minutes unsent (checked each second; the tab leaving ends it anyway).
+        const timer = setInterval(() => { if (!sentAt && Date.now() > stopAt) stop(); }, 1000);
+        document.addEventListener('keydown', onKey, true);
+        document.addEventListener('click', onClick, true);
+        document.addEventListener('submit', onSubmit, true);
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+        window.addEventListener('pagehide', stop, { once: true });
     }
 
     async function receiveHandoff() {
         const stored = await chrome.storage.local.get([HANDOFF_KEY]);
         const handoff = stored[HANDOFF_KEY];
         if (!handoff || handoff.to !== SITE) return;
-        if (Date.now() - handoff.at > HANDOFF_MAX_AGE_MS) {
+        const base = { site: SITE, from: handoff.from, handoff_id: handoff.id };
+        const ageMs = Date.now() - handoff.at;
+        // Not awaited before the prefill: Received goes out as soon as the check answers.
+        const signedIn = withTimeout(checkSignedIn(), 5000, null);
+        signedIn.then((value) => track('Retry Handoff Received', { ...base, age_ms: ageMs, signed_in: value, landing_path: location.pathname.split('/').slice(0, 2).join('/') }));
+        if (ageMs > HANDOFF_MAX_AGE_MS) {
             await chrome.storage.local.remove(HANDOFF_KEY);
+            track('Retry Prefill Failed', { ...base, reason: 'expired', age_ms: ageMs, signed_in: await signedIn });
             return;
         }
         const started = Date.now();
@@ -367,13 +670,18 @@
             const editor = findComposer();
             if (editor) {
                 await chrome.storage.local.remove(HANDOFF_KEY);
-                const ok = await insertText(editor, handoff.text);
-                track(ok ? 'Retry Prefilled' : 'Retry Prefill Failed', { site: SITE, from: handoff.from, chars: handoff.text.length });
+                const landedAs = await insertText(editor, handoff.text);
+                if (landedAs) {
+                    track('Retry Prefilled', { ...base, chars: handoff.text.length, landed_as: landedAs });
+                    watchAfterPrefill(editor, handoff, landedAs);
+                } else {
+                    track('Retry Prefill Failed', { ...base, reason: 'insert_failed', chars: handoff.text.length, signed_in: await signedIn });
+                }
                 return;
             }
-            await new Promise((resolve) => setTimeout(resolve, 300));
+            await tick(300);
         }
-        track('Retry Prefill Failed', { site: SITE, from: handoff.from, reason: 'no_composer' });
+        track('Retry Prefill Failed', { ...base, reason: 'no_composer', signed_in: await signedIn });
     }
-    receiveHandoff();
+    receiveHandoff().catch((error) => reportError('receiveHandoff', error));
 })();

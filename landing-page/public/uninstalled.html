@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sorry to see you go - Retry in Another AI</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6;
+               max-width: 640px; margin: 0 auto; padding: 3rem 2rem; color: #333; }
+        h1 { color: #a3512b; }
+        a { color: #a3512b; }
+    </style>
+</head>
+<body>
+    <h1>Sorry to see you go</h1>
+    <p>Retry in Another AI has been removed. Thanks for trying it.</p>
+    <p>If something didn't work, or it was missing something you needed, a line to
+       <a href="https://x.com/aladdinnjr">@aladdinnjr</a> helps more than you'd think.</p>
+    <p><a href="/">Back to the home page</a> · <a href="/privacy-policy.html">Privacy policy</a></p>
+    <script>
+        // Records the uninstall in Mixpanel (project 4090149) against the extension's device id.
+        (function () {
+            try {
+                var params = new URLSearchParams(location.search);
+                var deviceId = params.get('d');
+                if (!deviceId) return;
+                var data = {
+                    event: 'Extension Uninstalled',
+                    properties: {
+                        token: '76566d49f3b8f1bda50ed5b1b182b5a8',
+                        distinct_id: deviceId,
+                        $device_id: deviceId,
+                        $insert_id: 'uninstall-' + deviceId.replace(/[^A-Za-z0-9-]/g, '').slice(0, 26),
+                        time: Math.floor(Date.now() / 1000),
+                        extension_version: params.get('v') || undefined,
+                        platform: 'chrome_extension'
+                    }
+                };
+                var body = 'data=' + encodeURIComponent(btoa(unescape(encodeURIComponent(JSON.stringify(data)))));
+                fetch('https://api.mixpanel.com/track/?ip=1', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: body,
+                    keepalive: true
+                });
+            } catch (e) { /* ignore */ }
+        })();
+    </script>
+</body>
+</html>

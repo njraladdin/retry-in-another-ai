@@ -78,3 +78,14 @@ every time, and both composers filled and sent. Found and fixed in 1.1:
   ChatGPT adds to a clamped long prompt.
 - On Claude the button sat after the hover-only timestamp (a gap under the reply); it now follows Claude's
   own buttons.
+
+**2026-12-05, 1.1.1 tracking (API path on, both directions):** injected through the pane's JavaScript tool
+(the local server isn't reachable from the pane in a cloud session). Each handoff's `Retry Clicked`, `Retry Tab
+Opened`, `Retry Handoff Received`, `Retry Prefilled` and `Retry Sent` carried one `handoff_id`; the snippet came
+out scrubbed (`[email]`, `[secret]`); `edited` was true after typing before sending; a 5-minute-old handoff gave
+`Prefill Failed reason:expired`; `Site Active` fired 30 s after load. Found:
+- ChatGPT's send button is now `form button[type=submit][aria-label="Send"]` (no id or test id).
+- Claude's composer is a tiptap ProseMirror editor in a form.
+- Without page focus neither editor accepts the paste or `insertText`: click into the composer first (in the
+  same `browser_batch` as the injection), or the walk shows `Prefill Failed reason:insert_failed`.
+- The first `new Function` after a navigation can hit the CSP; the same call again goes through.

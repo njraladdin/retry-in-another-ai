@@ -53,7 +53,9 @@ export function encodeMixpanelData(data) {
 async function sendToMixpanel(endpoint, data) {
   if (!MIXPANEL_TOKEN) return null;
   try {
-    const response = await fetch(`${MIXPANEL_API_HOST}/${endpoint}/`, {
+    // ip=1: Mixpanel derives country/region/city from the request's IP (the IP itself isn't kept).
+    // Without it mp_country_code is never set. Anything after '#' in the endpoint is a label only.
+    const response = await fetch(`${MIXPANEL_API_HOST}/${endpoint.split('#')[0]}/?ip=1`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: `data=${encodeURIComponent(encodeMixpanelData(data))}`
@@ -104,8 +106,8 @@ export const trackExtensionInstalled = (installationType = 'install') =>
 export const trackError = (errorData) =>
   trackEvent('Error', {
     error_type: errorData.type,
-    error_message: errorData.message,
-    error_stack: errorData.stack,
+    error_message: String(errorData.message || '').slice(0, 200),
+    error_stack: String(errorData.stack || '').slice(0, 200),
     context: errorData.context,
     function_name: errorData.functionName
   });
